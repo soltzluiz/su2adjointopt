@@ -4,7 +4,7 @@ Tipos (uma linha de constraints.yaml cada; 'enabled: false' desliga sem apagar):
     thickness   espessura local         stations, xc, min_frac        (geometrica, Python)
     le_radius   raio do bordo de ataque  stations, min_frac, k_le      (geometrica, Python)
     volume      volume interno          min_frac                      (geometrica, Python)
-    clearance   ferragem interna: distancia pele-pontos XYZ >= folga   points, clearance, rho   (geometrica, Python)
+    clearance   ferragem interna: distancia pele-pontos XYZ >= folga   points, clearance, rho, units (m|mm)  (geometrica)
     buffet      descolamento (sensor de Kenway-Martins do SU2)  max | max_rel     (aerodinamica, adjunto)
     aero        qualquer funcional do SU2 (functional: LIFT, MOMENT_Y, ...)  max | min | max_rel | min_rel
                 (LIFT so faz sentido a alfa fixo: optimizer.yaml/condition/mode: fixed_alpha)
@@ -26,7 +26,7 @@ BUILDERS = {
     "le_radius": (lambda s, c, y: LERadius(s, y.get("stations", DEFAULT_STATIONS), y.get("min_frac", 0.90),
                                            int(y.get("k_le", 2))), ("stations", "min_frac", "k_le")),
     "volume": (lambda s, c, y: Volume(s, y.get("min_frac", 1.0)), ("min_frac",)),
-    "clearance": (clearance.build, ("points", "clearance", "rho")),
+    "clearance": (clearance.build, ("points", "clearance", "rho", "units")),
     "buffet": (lambda s, c, y: AeroBound("BUFFET", y.get("max"), None, y.get("max_rel"), None, c.viscous, c.fixed_cl),
                ("max", "max_rel")),
     "aero": (lambda s, c, y: AeroBound(y["functional"], y.get("max"), y.get("min"), y.get("max_rel"),

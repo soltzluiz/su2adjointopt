@@ -13,6 +13,27 @@ from .constraints import ConstraintSet
 from .pipeline import FORCED
 
 
+def junctions(m, dvs, deform, max_cp_disp):
+    """Nos da superficie deformavel que tambem pertencem a OUTRO marcador (parede vizinha, simetria): se o FFD
+    pode move-los, a pele ganha um degrau/dobra na juncao (a vizinha nao deforma). Devolve
+    [(marcador, n de nos compartilhados, deslocamento maximo possivel)] so para os que se movem."""
+    loc = -np.ones(len(m["xyz"]), int)
+    loc[m["ffd_nodes"]] = np.arange(len(m["ffd_nodes"]))
+    mine = set(np.unique(np.concatenate([np.ravel(m["markers"][k]) for k in deform])).tolist())
+    B = np.abs(ffd.b_matrix(m, dvs)) * np.array([np.linalg.norm(d[3]) for d in dvs])
+    out = []
+    for k, els in m["markers"].items():
+        if k in deform:
+            continue
+        shared = np.array(sorted(mine & set(np.unique(np.ravel(els)).tolist())), int)
+        if len(shared) == 0:
+            continue
+        disp = B[loc[shared]].sum(1).max() * max_cp_disp
+        if disp > 1e-12:
+            out.append((k, len(shared), disp))
+    return out
+
+
 def preflight(case, pipe):
     c, m = case, pipe.mesh
     obj = (" + ".join(f"{w:g}*{t}/|{t}0|" for t, w in zip(c.obj_terms, c.obj_weights)) if c.obj_normalized
@@ -35,6 +56,12 @@ def preflight(case, pipe):
         if ext[1] < ext[0]:
             print("  aviso: extensao em j (envergadura) menor que em i (corda) - conferir a ordem dos vertices")
 
+    cp = c.dv_scale * c.dv_bound
+    print(f"deslocamento maximo de um ponto de controle: {cp:.4g} (unidade da malha; scale {c.dv_scale:.4g} x bound "
+          f"{c.dv_bound:.4g})")
+    for k, n, disp in junctions(m, pipe.dvs, c.markers, cp):
+        print(f"  aviso: {n} nos da juncao com {k} podem andar ate {disp:.3g}: {k} nao deforma -> degrau/dobra na pele. "
+              f"Ponha essa juncao numa face da caixa (camada fixa) ou fixe camadas em design.yaml/dv/fix")
     for k, v in FORCED.items():
         if c.cfg.get(k, v).split()[0] != v:
             print(f"  aviso: {k}={c.cfg[k]} no solver.cfg sera sobrescrito por {v} (ver pipeline.FORCED)")

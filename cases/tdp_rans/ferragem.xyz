@@ -1,0 +1,2 @@
+# Pontos da ferragem interna: x y z por linha (espaco, virgula ou ";"). Unidade em constraints.yaml (units: m|mm).
+# Linhas com '#' sao comentarios. Todos os pontos tem que estar DENTRO da carenagem no baseline.

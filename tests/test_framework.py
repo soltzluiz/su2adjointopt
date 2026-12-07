@@ -226,3 +226,13 @@ def test_fill_marker_detected(tmp_path):
         f.write("REYNOLDS_NUMBER= PREENCHER\n% PREENCHER em comentario nao conta\n")
     with pytest.raises(SystemExit, match=r"solver.cfg:\d+: REYNOLDS_NUMBER= PREENCHER"):
         Case(str(d))
+
+
+def test_max_displacement(tmp_path):
+    d = copy_case(tmp_path)
+    y = open(d / "design.yaml").read()
+    open(d / "design.yaml", "w").write(y.replace("bound: 0.5", "max_displacement: 0.05"))
+    assert np.isclose(Case(str(d)).dv_bound, 0.05 / 0.01)
+    open(d / "design.yaml", "w").write(y.replace("bound: 0.5", "bound: 0.5\n  max_displacement: 0.05"))
+    with pytest.raises(SystemExit, match="max_displacement"):
+        Case(str(d))

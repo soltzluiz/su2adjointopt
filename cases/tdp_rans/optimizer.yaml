@@ -1,0 +1,15 @@
+# Otimizador, objetivo e criterios para aceitar um design.
+objective:                    # J = sum peso * F / |F(baseline)|: os dois termos valem 1 no baseline
+  DRAG: 1.0                   # arrasto (CD somado sobre boundaries/walls)
+  BUFFET: 2.0                 # area separada (peso 2x o do CD): sensor de Kenway-Martins (BUFFET_K/BUFFET_LAMBDA no solver.cfg)
+                              #   peso maior = prioriza reduzir descolamento
+method: SLSQP
+maxiter: 10
+ftol: 1e-06
+fail_penalty: 1.0             # design que falha no SU2: J = J0 * (1 + fail_penalty) -> o SLSQP recua
+acceptance:                   # rodada do SU2 aceita se...
+  residual_margin: 1.5        # ...1a coluna rms <= CONV_RESIDUAL_MINVAL + margem (ou parou pelo criterio)
+  residual_other_max: -4      # ...demais colunas rms (turbulencia...) <= este valor
+condition:
+  mode: fixed_alpha
+  alpha: 0.0

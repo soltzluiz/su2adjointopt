@@ -265,7 +265,13 @@ class Clearance:
 
 
 def build(surf, case, y):
+    """Pontos e folga na unidade do item ('units', padrao = a da malha) -> convertidos para a unidade da malha."""
+    from ..config import UNITS
+    u = str(y.get("units", case.units))
+    if u not in UNITS:
+        raise SystemExit(f"constraints.yaml (clearance): units '{u}' invalido; use um de {list(UNITS)}")
+    f = UNITS[u] / UNITS[case.units]
     files = y["points"] if isinstance(y["points"], list) else [y["points"]]
-    P = np.vstack([read_points(os.path.join(case.dir, f)) for f in files])
+    P = f * np.vstack([read_points(os.path.join(case.dir, fn)) for fn in files])
     R = case.dv_bound * case.dv_scale * sum(np.linalg.norm(d) for d in case.dv_directions)
-    return Clearance(surf, P, y.get("clearance", 0.0), y.get("rho", 100.0), R, files)
+    return Clearance(surf, P, f * float(y.get("clearance", 0.0)), y.get("rho", 100.0), R, files)

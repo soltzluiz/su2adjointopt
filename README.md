@@ -77,7 +77,8 @@ cases/<caso>/
 | nomes dos contornos da malha | `design.yaml` / `boundaries` (gera os `MARKER_*` do SU2) | `clean`, `setup` |
 | C_L fixo ↔ alfa fixo, C_L alvo, alfa | `optimizer.yaml` / `condition` (`mode: fixed_cl` ou `fixed_alpha`) | `clean` |
 | a malha ou a caixa FFD | `design.yaml` (`mesh`, `ffd`) | `clean`, `setup`, `check` |
-| as variáveis de projeto (direções, camadas fixas, passo) | `design.yaml` (`dv`) | `clean` |
+| as variáveis de projeto (direções, camadas fixas, passo) | `design.yaml` (`dv`; `bound` ou `max_displacement` na unidade da malha) | `clean` |
+| unidade da malha / da ferragem | `design.yaml` / `units` (m, mm); `clearance` / `units` | nada |
 | criar, retirar ou ligar/desligar restrições | `constraints.yaml` (um item por restrição; `enabled: false`) | nada |
 | sensibilidade do sensor de descolamento | `BUFFET_K` / `BUFFET_LAMBDA` no `solver.cfg` | `clean` |
 | iterações, tolerância, penalidade de design que falha | `optimizer.yaml` | nada |
@@ -117,7 +118,7 @@ Todo marcador da malha tem que estar em um grupo; nome errado → erro com a lis
 | `le_radius` | raio do bordo de ataque ≥ `min_frac` × baseline | `stations`, `min_frac`, `k_le` | ~0 |
 | `volume` | volume interno ≥ `min_frac` × baseline | `min_frac` | ~0 |
 | `buffet` | descolamento: sensor de Kenway–Martins do SU2 | `max` ou `max_rel` | +2 primais curtos, +1 adjunto, +1 DOT por design |
-| `clearance` | ferragem interna: distância com sinal pele–pontos XYZ ≥ `clearance` | `points` (arquivos x y z), `clearance`, `rho` | ~0 (Python) |
+| `clearance` | ferragem interna: distância com sinal pele–pontos XYZ ≥ `clearance` | `points` (arquivos x y z), `clearance`, `rho`, `units` (m/mm dos pontos e da folga) | ~0 (Python) |
 | `aero` | qualquer funcional do SU2 (`functional: LIFT`, `MOMENT_Y`…) | `max`, `min`, `max_rel` ou `min_rel` | +1 adjunto, +1 DOT (+2 primais curtos com C_L fixo) |
 
 - `stations` e `xc` são frações **paramétricas** da caixa: ≈ y/b e x/c numa caixa alinhada à asa.
@@ -160,7 +161,8 @@ Depois: `setup` → `check` → `grad` → `opt`.
 | `constraints/aero.py` | limites em funcionais do SU2 |
 | `constraints/__init__.py` | lê `constraints.yaml` → g(dv) ≥ 0 e Jacobiana |
 | `optimizer.py` | SLSQP (x = dv/scale, J/J0) |
-| `checks.py` | pré-voo e teste de gradiente (frente/trás/central) |
+| `checks.py` | pré-voo (inclui juntas da superfície deformável com famílias fixas) e teste de gradiente (frente/trás/central) |
+| `env_check.py` | `python run.py env`: diagnóstico da instalação (SU2, MPI, Python) |
 | `post.py` | Cp em seções |
 | `run.py` | linha de comando |
 | `tools/migrate_case.py` | converte um caso do formato antigo (`case.yaml` + `base.cfg`) |
@@ -187,6 +189,7 @@ Um design rejeitado recebe J = J0·(1 + `fail_penalty`), e o SLSQP recua o passo
 ## Casos
 - `cases/oneram6_euler`: Euler, malha tetra de 108k nós, 176 DVs. Validado: gradiente 0.4% vs DF; −23.7% de CD.
 - `cases/oneram6_rans`: RANS SA (JST), malha hexa de 46k nós, 80 DVs, C_L fixo. Validado: gradiente do CD 0.03% vs DF; do sensor de descolamento 0.3–0.4%; −12.2% de CD (sem restrição de descolamento), −3.1% em 2 iterações com ela.
+- `cases/tdp_rans`: carenagem do trem de pouso (projeto real). Configurado: famílias, caixa `SECTIONS_BOX`, condição de voo (M0.2, Re 4.38e6 em 1.322 m), objetivo CD + 2·área separada, deslocamento até 5 cm, ferragem em mm. Faltam a malha (`malha.su2`) e os pontos (`ferragem.xyz`).
 - `cases/oneram6_rans_alpha`: o mesmo problema a alfa fixo (3.1518°) com restrição de C_L ≥ baseline. Validado: gradiente do C_L 0.4%, do CD 0.4% (lado suave).
 
 O CD da malha RANS grossa tem um degrau de ~3.5e-5 (cerca de 0.2%) em torno de dv = 0. Por isso o `grad` mostra frente e trás separados: o adjunto bate com o lado suave.
@@ -341,3 +344,15 @@ Pendente: SLSQP 2-3 it no RANS (pode enxergar o degrau); checar todas as colunas
 39. env.sh removido: o caminho do SU2 era o do container e `OMPI_MCA_osc=pt2pt` quebra no Open MPI 5. Executaveis via
     SU2_RUN ou PATH (erro claro se faltar); lancador detecta o MPI (opcoes so do Open MPI eram passadas a qualquer
     mpirun: MPICH recusaria) e aceita SU2_MPIRUN; `python run.py env` diagnostica. HANDOFF.md fundido neste README.
+40. Fisica do caso tdp_rans (M0.2, Re 4.38e6/1.322 m, p 72028.8, T 288.15) testada na malha RANS do M6 (fora do git):
+    - REF_DIMENSIONALIZATION= DIMENSIONAL: residuos dimensionais (rms[RhoU] ~ V, rms[RhoE] ~ p) tornam sem sentido os
+      criterios absolutos (CONV_RESIDUAL_MINVAL, acceptance); CD identico ao adimensional no transiente.
+      -> FREESTREAM_VEL_EQ_MACH (mesma fisica e coeficientes).
+    - CFL adaptativo ate 100: o SA diverge por volta de 600 it (rms[nu] -11 -> +6), com e sem Newton-Krylov.
+      CFL max 30: rms[Rho] -9 em ~1400 it, rms[nu] -10.8, CD 7.6853e-4. -> CFL_ADAPT_PARAM (1, 1.05, 10, 30) em
+      tdp_rans e carenagem_rans.
+    - eval completo (objetivo CD + 2*BUFFET): primal aceito em 1313 it, adjunto A_Rho -8.0 / A_nu -4.3 (limite -4).
+      A M0.2 o residuo inicial ja e ~-5.8: -9 e so ~3 ordens de reducao.
+41. design.yaml/units e clearance/units (m|mm: pontos e folga convertidos para a unidade da malha);
+    dv/max_displacement (unidade da malha) como alternativa a bound; check avisa nos da superficie deformavel
+    compartilhados com outra familia que o FFD pode mover (degrau na juncao).

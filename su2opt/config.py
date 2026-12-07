@@ -31,7 +31,8 @@ VISCOUS = ("NAVIER_STOKES", "RANS", "INC_NAVIER_STOKES", "INC_RANS")
 # funcionais de forca: o SU2 so os soma na 1a ocorrencia de um marcador repetido em MARKER_MONITORING
 FORCE_OBJ = ("DRAG", "LIFT", "SIDEFORCE", "EFFICIENCY", "MOMENT_X", "MOMENT_Y", "MOMENT_Z", "FORCE_X", "FORCE_Y",
              "FORCE_Z")
-FILL = "PREENCHER"   # marcador de campo obrigatorio nos casos-modelo
+FILL = "PREENCHER"
+UNITS = {"m": 1.0, "mm": 1e-3}   # unidades aceitas para malha e ferragem (em metros)   # marcador de campo obrigatorio nos casos-modelo
 
 
 def adj_suffix(terms, n_markers):
@@ -95,7 +96,7 @@ class Case:
 
     # ---------------- design.yaml ----------------------------------------------------------------------------
     def _design(self, p):
-        y = _load_yaml(p("design.yaml"), ("name", "mesh", "nproc", "work", "markers", "boundaries", "ffd", "dv"),
+        y = _load_yaml(p("design.yaml"), ("name", "mesh", "units", "nproc", "work", "markers", "boundaries", "ffd", "dv"),
                        ("mesh", "ffd"))
         self.name = y.get("name", os.path.basename(self.dir))
         self.mesh = p(y["mesh"])
@@ -121,11 +122,18 @@ class Case:
         if not self.ffd_from_mesh and (self.ffd_definition is None or len(self.ffd_definition) != 24):
             raise SystemExit("design.yaml/ffd: 'definition' precisa de 24 numeros (8 vertices x,y,z) ou from_mesh: true")
 
-        d = _check_keys(y.get("dv"), ("directions", "fix", "scale", "bound"), "design.yaml/dv")
+        self.units = str(y.get("units", "m"))           # unidade da malha (converte a ferragem do clearance)
+        if self.units not in UNITS:
+            raise SystemExit(f"design.yaml/units: use um de {list(UNITS)}")
+        d = _check_keys(y.get("dv"), ("directions", "fix", "scale", "bound", "max_displacement"), "design.yaml/dv")
         self.dv_directions = [tuple(map(float, v)) for v in d.get("directions", [[0, 0, 1]])]
         self.dv_fix = d.get("fix", "auto")
         self.dv_scale = self._auto_scale() if d.get("scale") == "auto" else float(d.get("scale", 0.01))  # x = dv/scale
-        self.dv_bound = float(d.get("bound", 1.0))        # |x| <= bound
+        if "bound" in d and "max_displacement" in d:
+            raise SystemExit("design.yaml/dv: use 'bound' OU 'max_displacement', nao os dois")
+        # |x| <= bound; max_displacement = deslocamento maximo de um ponto de controle (unidade da malha)
+        self.dv_bound = (float(d["max_displacement"]) / self.dv_scale if "max_displacement" in d
+                         else float(d.get("bound", 1.0)))
 
     def _auto_scale(self):
         """scale: auto = 1% da menor aresta da caixa FFD (independe da unidade da malha)."""

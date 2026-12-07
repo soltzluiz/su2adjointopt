@@ -100,3 +100,34 @@ def test_jacobian_vs_fd(P):
     fd = np.array([(gs.constraints_and_jac(dv + h * e)[0] - gs.constraints_and_jac(dv - h * e)[0]) / (2 * h)
                    for e in np.eye(len(dvs))]).T
     assert np.abs(J - fd).max() < 1e-6 * max(1.0, np.abs(fd).max())
+
+
+def test_junction_warning():
+    """Cubo com a face x=0.8 num marcador que nao deforma: sem camada fixa a juncao anda (aviso); com i fixo, nao."""
+    from su2opt.checks import junctions
+    m = cube()
+    quads = m["markers"]["BODY"]
+    side = [q for q in quads if np.allclose(m["xyz"][q, 0], 0.8)]
+    m["markers"] = {"BODY": [q for q in quads if q not in side], "OTHER": side}
+    dvs = ffd.dv_list(m["ffd_degree"], [(0, 0, 1)], {"i": [], "j": [], "k": []})
+    (k, n, disp), = junctions(m, dvs, ["BODY"], 0.01)
+    assert k == "OTHER" and n == 4 * 8 and 0 < disp <= 0.01 * (1 + 1e-12)
+    # x = 0.8 -> u = 0.8: so fixar camadas nao zera (Bernstein); a juncao precisa estar numa face da caixa
+    m["ffd_uvw"] = m["xyz"].copy()
+    m["ffd_uvw"][:, 0] = (m["xyz"][:, 0] - 0.2) / 0.6        # caixa em x = [0.2, 0.8]: juncao na face u = 1
+    dvs = ffd.dv_list(m["ffd_degree"], [(0, 0, 1)], {"i": [0, 3], "j": [], "k": []})
+    assert junctions(m, dvs, ["BODY"], 0.01) == []
+
+
+def test_units_mm_equals_m(tmp_path):
+    """Os mesmos pontos/folga em mm e em m dao a mesma restricao (malha em m)."""
+    from su2opt.constraints import clearance
+    s, _ = surface(cube())
+    P = np.array([[0.3, 0.45, 0.55], [0.26, 0.5, 0.5]])
+    np.savetxt(tmp_path / "m.xyz", P)
+    np.savetxt(tmp_path / "mm.xyz", 1e3 * P)
+    case = type("C", (), {"dir": str(tmp_path), "units": "m", "dv_bound": 2.0, "dv_scale": 0.05,
+                          "dv_directions": [(0, 1, 0), (0, 0, 1)]})()
+    a = clearance.build(s, case, {"points": ["m.xyz"], "clearance": 0.01})
+    b = clearance.build(s, case, {"points": ["mm.xyz"], "clearance": 10.0, "units": "mm"})
+    assert np.allclose(a.forward(s.X0)[0], b.forward(s.X0)[0]) and np.allclose(a.bound, b.bound)

@@ -1,0 +1,41 @@
+# Carenagem do trem de pouso (TDP) - RANS. Geometria e variaveis de projeto.
+# Falta: copiar a malha para esta pasta como malha.su2 (familias abaixo como MARKER_TAG) e os pontos em ferragem.xyz.
+# Mudou algo aqui depois de rodar? 'clean' e 'setup' de novo.
+name: tdp_rans
+mesh: malha.su2
+units: m                      # unidade da malha (SYSTEM_MEASUREMENTS= SI)
+nproc: 8                      # processos MPI por chamada do SU2 (SU2_NP no ambiente tem prioridade)
+work: work
+
+boundaries:
+  deform: [W_TDP_INTRADORSO, W_TDP_EXTRADORSO]          # familias morphadas (toda a superficie dentro da caixa)
+  walls: [W_TDP_INTRADORSO, W_TDP_EXTRADORSO, W_TDP_FAIR_RWD, W_TDP_FAIR_TIRE, W_TDP_TIRE_RWD,
+          B_SPINNER, B_FWD, B_RWD]                      # paredes viscosas adiabaticas; CD e area separada somam todas
+  farfield: [BDRY_FAR]
+  symmetry: [BDRY_SYM]
+
+ffd:
+  tag: SECTIONS_BOX
+  degree: [5, 3, 3]           # graus em i, j, k (pontos de controle = grau + 1)
+  # 8 vertices na ordem do SU2 (face k=0: 1-4, face k=1: 5-8). Mantidos como enviados: os vertices 1-6 formam um
+  # paralelepipedo (i 1.015, j 0.299, k 0.342 m), mas 7 e 8 nao fecham a caixa (face de cima torcida: aresta j do
+  # topo 0.079 x 0.299 na base). O 'check' diz se a superficie morphada cabe inteira dentro.
+  # Paralelepipedo fechado seria: 7 = (5.5342, -0.4407, 0.1649), 8 = (4.5237, -0.5265, 0.1191).
+  definition: [
+    4.56518194416677, -0.840643349975144, -0.20639228364825973,
+    5.575588372318499, -0.7547555840769762, -0.16063937905361342,
+    5.55099845696902, -0.4571579789994677, -0.1762489869300963,
+    4.540592028817292, -0.5430457448976355, -0.2220018915247426,
+    4.548333895052939, -0.8241440992605429, 0.1347072264664879,
+    5.558740323204666, -0.7382563333623751, 0.1804601310611342,
+    5.640268623745719, -0.5118171478891671, 0.17353404641136478,
+    4.541835714418999, -0.7455003558178594, 0.13058220000076992
+  ]
+
+dv:
+  directions: [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]   # pontos de controle movem em y e z
+  fix: auto                   # camadas cuja face toca a superficie ficam fixas; o 'check' avisa se alguma juncao
+                              #   com familia nao morphada (FAIR_RWD, FAIR_TIRE...) pode andar (degrau na pele)
+  scale: auto                 # x do otimizador = deslocamento / scale; auto = 1% da menor aresta (~3 mm)
+  max_displacement: 0.05      # m: deslocamento maximo de um ponto de controle em cada direcao (bound ~ 16.7)
+                              #   Grande para deformacao de malha RANS: volume negativo -> design rejeitado

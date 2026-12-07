@@ -1,0 +1,13 @@
+# Restricoes. Uma por item; 'enabled: false' desliga sem apagar.
+constraints:
+  - type: clearance           # ferragem interna: distancia com sinal pele-ferragem >= clearance em cada ponto
+    points: [ferragem.xyz]    # 'x y z' por linha. Amostre as faces da ferragem com espacamento fino:
+                              #   a restricao so vale nos pontos.
+    units: mm                 # unidade dos pontos E da folga: m ou mm (convertido para a unidade da malha)
+    clearance: 0.0            # folga minima pele-ferragem (na unidade acima)
+    rho: 100                  # suavidade do minimo (maior = mais proximo do minimo exato, menos suave)
+
+  # Alternativa ao objetivo combinado: minimizar so DRAG (optimizer.yaml/objective) com teto de area separada.
+  - type: buffet
+    max_rel: 0.8
+    enabled: false
