@@ -356,3 +356,12 @@ Pendente: SLSQP 2-3 it no RANS (pode enxergar o degrau); checar todas as colunas
 41. design.yaml/units e clearance/units (m|mm: pontos e folga convertidos para a unidade da malha);
     dv/max_displacement (unidade da malha) como alternativa a bound; check avisa nos da superficie deformavel
     compartilhados com outra familia que o FFD pode mover (degrau na juncao).
+42. Caixa FFD que nao e paralelepipedo (tdp_rans: vertices 7 e 8 nao fecham; jacobiano trilinear positivo, min 26% do
+    da base): testada no SU2_DEF com malha sintetica que a preenche (u,v,w em [0.05, 0.95], fora do git):
+    SU2 mapeia so 359 de 465 nos ("Inside FFD, Mapped" no SU2_DEF.log), SEM erro, e os nao mapeados ficam parados;
+    os mapeados deslocam ~10x menos e em outra direcao do que o FFD de Bernstein preve (erro = 100% do deslocamento).
+    Mesma malha com 7 e 8 fechando o paralelepipedo: 465/465 e SU2_DEF x ffd.py 2.5e-14.
+    -> check agora PARA se algum no da superficie deformavel nao foi mapeado (antes so com restricao geometrica).
+    Volume negativo: SU2_DEF imprime "There are N elements with negative volume" (CVolumetricMovement); o pipeline
+    (DEFORM_CONSOLE_OUTPUT=YES forcado) rejeita o design: motivo em result.json, status FALHOU:deform no opt_hist.csv.
+    Teste em tests/test_su2.py. No 'grad' (diferencas finitas) a falha aborta o comando.

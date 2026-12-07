@@ -56,6 +56,14 @@ def preflight(case, pipe):
         if ext[1] < ext[0]:
             print("  aviso: extensao em j (envergadura) menor que em i (corda) - conferir a ordem dos vertices")
 
+    # toda a superficie deformavel tem que estar na caixa: o SU2_DEF ignora sem erro os nos que nao consegue mapear
+    # (caixa torcida, nao-paralelepipedo: README, achado 42) e eles ficam parados enquanto os vizinhos andam
+    wall = np.unique(np.concatenate([np.ravel(m["markers"][k]) for k in c.markers]))
+    out = np.setdiff1d(wall, m["ffd_nodes"])
+    if len(out):
+        raise SystemExit(f"{len(out)} de {len(wall)} nos de {c.markers} fora da caixa FFD (ou nao mapeados pelo SU2_DEF; "
+                         f"ver 'Inside FFD, Mapped' em {os.path.dirname(c.mesh_ffd)}/SU2_DEF.log). Aumente a caixa ou, "
+                         f"se ela nao e um paralelepipedo, feche-a (vertices 5-8 = 1-4 + a mesma aresta k)")
     cp = c.dv_scale * c.dv_bound
     print(f"deslocamento maximo de um ponto de controle: {cp:.4g} (unidade da malha; scale {c.dv_scale:.4g} x bound "
           f"{c.dv_bound:.4g})")

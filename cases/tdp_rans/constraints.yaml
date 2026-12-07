@@ -4,7 +4,7 @@ constraints:
     points: [ferragem.xyz]    # 'x y z' por linha. Amostre as faces da ferragem com espacamento fino:
                               #   a restricao so vale nos pontos.
     units: mm                 # unidade dos pontos E da folga: m ou mm (convertido para a unidade da malha)
-    clearance: 0.0            # folga minima pele-ferragem (na unidade acima)
+    clearance: 3.0            # folga minima pele-ferragem: 3 mm (na unidade acima)
     rho: 100                  # suavidade do minimo (maior = mais proximo do minimo exato, menos suave)
 
   # Alternativa ao objetivo combinado: minimizar so DRAG (optimizer.yaml/objective) com teto de area separada.

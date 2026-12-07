@@ -99,3 +99,36 @@ def test_mpi_prefix(monkeypatch):
     monkeypatch.setattr(su2, "mpi_flavor", lambda: None)
     with pytest.raises(SystemExit, match="mpirun"):
         su2.mpi_prefix(2)
+
+
+def test_negative_volume_is_registered(tmp_path, monkeypatch):
+    """Volume negativo no SU2_DEF -> design rejeitado, motivo em result.json e status FALHOU:deform no opt_hist.csv."""
+    import json
+    import numpy as np
+    from su2opt.pipeline import Pipeline
+
+    log = tmp_path / "SU2_DEF.log"
+    log.write_text("Computing volumes...\nThere are 0 elements with negative volume.\n")
+    su2.check_deform(str(log))                                   # 0 -> passa
+    log.write_text("There are 37 elements with negative volume.\n")
+    with pytest.raises(su2.SolverFailure, match="37 elementos com volume negativo"):
+        su2.check_deform(str(log))
+
+    o = Pipeline.__new__(Pipeline)
+    o._stamped = True
+    o.c = type("C", (), {"work": str(tmp_path), "fail_penalty": 1.0, "obj_col": "CD", "mesh_ffd": "m.su2",
+                         "adj_suffix": "_cd", "history": "history.csv", "obj_normalized": False})()
+
+    def deform(d, dv):
+        raise su2.SolverFailure(f"{d}/SU2_DEF.log: 37 elementos com volume negativo apos a deformacao")
+
+    monkeypatch.setattr(o, "step2_deform", deform, raising=False)
+    monkeypatch.setattr(o, "step3_primal", lambda d, mesh, keys=None: {"CD": 0.02, "CL": 0.3, "rms[Rho]": -9.0},
+                        raising=False)
+    monkeypatch.setattr(o, "step4_adjoint", lambda *a, **k: {"rms[A_Rho]": -8.0}, raising=False)
+    monkeypatch.setattr(o, "step5_dot", lambda *a, **k: np.ones(2), raising=False)
+    r = o.evaluate(np.array([0.0, 2e-3]))
+    assert r["grad"] is None and "volume negativo" in r["failed"]
+    key = o.design_dir(np.array([0.0, 2e-3]))[0]
+    assert "volume negativo" in json.load(open(tmp_path / f"dsn_{key}" / "result.json"))["failed"]
+    assert "FALHOU:deform" in open(tmp_path / "opt_hist.csv").read()
