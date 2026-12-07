@@ -1,0 +1,24 @@
+# Geometria e variaveis de projeto. Mudou algo aqui? rode 'clean' e 'setup' de novo.
+name: oneram6_rans_alpha
+mesh: ../oneram6_rans/mesh_ONERAM6_turb_hexa_43008.su2   # mesma malha do caso a C_L fixo
+nproc: 4                      # processos MPI por chamada do SU2 (SU2_NP no ambiente tem prioridade)
+
+ffd:                          # caixa FFD (1 caixa, BEZIER). Convencao: i = corda, j = envergadura, k = espessura
+  tag: BOX
+  degree: [7, 5, 1]            # graus em i, j, k (pontos de controle = grau + 1)
+  definition: [               # 8 vertices (x, y, z) na ordem do SU2: 4 de baixo (k=0) e 4 de cima (k=1)
+    -0.03, 0, -0.045,
+    0.84, 0, -0.045,
+    1.19, 1.25, -0.045,
+    0.665, 1.25, -0.045,
+    -0.03, 0, 0.045,
+    0.84, 0, 0.045,
+    1.19, 1.25, 0.045,
+    0.665, 1.25, 0.045
+  ]
+
+dv:
+  directions: [[0.0, 0.0, 1.0]]   # direcoes de deslocamento dos pontos de controle
+  fix: auto                   # auto = camadas cuja face toca a superficie ficam fixas; ou {i: [], j: [0], k: []}
+  scale: 0.01                # x do otimizador = deslocamento / scale
+  bound: 0.5                 # |x| <= bound  (deslocamento maximo = bound * scale)

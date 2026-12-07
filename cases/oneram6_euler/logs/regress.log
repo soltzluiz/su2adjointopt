@@ -1,0 +1,15 @@
+caso oneram6_euler: SOLVER=EULER  objetivo=DRAG (CD, adjunto *_cd)  C_L fixo=True
+paredes=['UPPER_SIDE', 'LOWER_SIDE', 'TIP']  simetria=['SYMMETRY_FACE']  caixa=WING grau=[10, 8, 1]
+camadas fixas={'i': [], 'j': [0], 'k': []}  DVs=176  direcoes=[(0.0, 0.0, 1.0)]
+extensao da superficie ao longo de i/j/k: [1.1419 1.6023 0.0784]
+restricoes geometricas: 26; q0 min/max = 0.005606/0.07086
+SU2_DEF x ffd.py: erro max 7.09e-11 (deslocamento max 2.49e-04)
+pre-voo ok. Proximo: 'grad' (adjunto x diferencas finitas) antes de otimizar.
+J0=0.0120637  |grad|max=3.118e-02
+DV 20 (10, 1, 0) dir (0.0, 0.0, 1.0): adj=+3.11810e-02 fd=+3.10605e-02 erro rel=0.39%
+DV 21 (10, 1, 1) dir (0.0, 0.0, 1.0): adj=+2.99299e-02 fd=+2.98089e-02 erro rel=0.41%
+
+real	22m42.116s
+user	88m5.989s
+sys	1m30.441s
+rc=0

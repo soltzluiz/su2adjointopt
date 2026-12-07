@@ -1,0 +1,39 @@
+Traceback (most recent call last):
+  File "/home/user/su2opt/run_opt.py", line 251, in <module>
+    o.optimize(int(args[0]) if args else None)
+    ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/su2opt/run_opt.py", line 227, in optimize
+    r = minimize(f, np.zeros(n), jac=jac, method="SLSQP", bounds=[(-c.dv_bound, c.dv_bound)] * n,
+                 constraints=[{"type": "ineq", "fun": gc, "jac": gj}],
+                 options={"maxiter": maxiter or c.opt.get("maxiter", 10),
+                          "ftol": float(c.opt.get("ftol", 1e-6)), "disp": True})
+  File "/usr/local/lib/python3.13/site-packages/scipy/optimize/_minimize.py", line 796, in minimize
+    res = _minimize_slsqp(fun, x0, args, jac, bounds,
+                          constraints, callback=callback, **options)
+  File "/usr/local/lib/python3.13/site-packages/scipy/optimize/_slsqp_py.py", line 529, in _minimize_slsqp
+    fx = sf.fun(x)
+  File "/usr/local/lib/python3.13/site-packages/scipy/optimize/_differentiable_functions.py", line 394, in fun
+    self._update_fun()
+    ~~~~~~~~~~~~~~~~^^
+  File "/usr/local/lib/python3.13/site-packages/scipy/optimize/_differentiable_functions.py", line 362, in _update_fun
+    fx = self._wrapped_fun(self.x)
+  File "/usr/local/lib/python3.13/site-packages/scipy/_lib/_util.py", line 544, in __call__
+    fx = self.f(np.copy(x), *self.args)
+  File "/home/user/su2opt/run_opt.py", line 223, in <lambda>
+    f = lambda x: self.evaluate(x * c.dv_scale)["J"] / J0
+                  ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+  File "/home/user/su2opt/run_opt.py", line 146, in evaluate
+    h = self.step3_primal(os.path.join(d, "direct"), mesh)
+  File "/home/user/su2opt/run_opt.py", line 107, in step3_primal
+    return self._converged(d, eff)
+           ~~~~~~~~~~~~~~~^^^^^^^^
+  File "/home/user/su2opt/run_opt.py", line 51, in _converged
+    return su2.check_converged(os.path.join(d, self.c.history), int(eff.get("ITER", 999999)),
+           ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                               float(eff.get("CONV_RESIDUAL_MINVAL", -8)), self.c.residual_margin,
+                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                               self.c.residual_other_max)
+                               ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/su2opt/su2.py", line 53, in check_converged
+    raise RuntimeError(f"{history}: nao convergiu (iter {it}, {cols[0]} {h[cols[0]]:.2f} > {minval}+{margin})")
+RuntimeError: /home/user/su2opt/cases/oneram6_rans/work/dsn_035166da5a/direct/history.csv: nao convergiu (iter 6000, rms[Rho] -6.35 > -10.0+1.5)

@@ -1,0 +1,17 @@
+# Otimizador e criterios para aceitar um design.
+method: SLSQP
+maxiter: 3
+ftol: 1e-06
+fail_penalty: 1.0             # design que falha no SU2: J = J0 * (1 + fail_penalty) -> o SLSQP recua
+
+acceptance:                   # rodada do SU2 aceita se...
+  residual_margin: 1.5        # ...1a coluna rms <= CONV_RESIDUAL_MINVAL + margem (ou parou pelo criterio)
+  residual_other_max: -4       # ...demais colunas rms (turbulencia...) <= este valor
+
+fixed_cl:
+  dalpha: 0.05                # graus; diferenca central em alfa p/ derivada a C_L fixo de restricoes aerodinamicas
+
+condition:                    # condicao de voo da otimizacao (sobrescreve FIXED_CL_MODE/TARGET_CL/AOA do solver.cfg)
+  mode: fixed_cl              # fixed_cl: o SU2 ajusta alfa p/ manter C_L | fixed_alpha: alfa constante
+  target_cl: 0.26              # so fixed_cl
+  # alpha: 3.06                 # so fixed_alpha (a alfa fixo, restrinja o C_L: item 'aero LIFT' no constraints.yaml)

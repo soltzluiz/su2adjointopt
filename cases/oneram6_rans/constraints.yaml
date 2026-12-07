@@ -1,0 +1,25 @@
+# Restricoes. Uma por item; 'enabled: false' desliga sem apagar.
+# Estacoes (v) e posicoes (xc) sao fracoes PARAMETRICAS da caixa FFD (~ y/b e x/c numa caixa alinhada a asa).
+constraints:
+  - type: thickness           # espessura local >= min_frac * baseline
+    stations: [0.1, 0.3, 0.5, 0.7, 0.9]
+    xc: [0.05, 0.25, 0.5, 0.75]
+    min_frac: 0.95
+
+  - type: le_radius           # raio do bordo de ataque >= min_frac * baseline
+    stations: [0.1, 0.3, 0.5, 0.7, 0.9]
+    min_frac: 0.9
+    k_le: 1                    # vizinho do LE usado no circulo (1 em malha grossa)
+
+  - type: volume              # volume interno >= min_frac * baseline
+    min_frac: 1.0
+
+  - type: buffet              # descolamento: sensor de Kenway-Martins do SU2 (fracao de area com atrito
+    max_rel: 1.0              #   contrario ao escoamento). max_rel 1.0 = nao descolar mais que o baseline.
+    enabled: true             #   Custo: +2 primais curtos (C_L fixo) +1 adjunto +1 SU2_DOT por design.
+                              #   Sensibilidade do sensor: BUFFET_K / BUFFET_LAMBDA no solver.cfg
+
+  - type: aero                # C_L minimo: necessario so a ALFA FIXO (a C_L fixo o SU2 ja impoe o C_L)
+    functional: LIFT
+    min_rel: 1.0              # C_L >= C_L do baseline
+    enabled: false            # ligue junto com optimizer.yaml/condition/mode: fixed_alpha

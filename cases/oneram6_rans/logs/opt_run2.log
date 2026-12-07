@@ -1,0 +1,17 @@
+Iteration limit reached    (Exit mode 9)
+            Current function value: 0.8954175439207548
+            Iterations: 3
+            Function evaluations: 4
+            Gradient evaluations: 4
+     message: Iteration limit reached
+     success: False
+      status: 9
+         fun: 0.8954175439207548
+           x: [-7.207e-02 -9.450e-02 ... -1.612e-01 -1.569e-01]
+         nit: 3
+         jac: [-3.916e-04  1.514e-03 ...  1.622e-03  1.836e-03]
+        nfev: 4
+        njev: 4
+ multipliers: [ 0.000e+00  0.000e+00 ...  0.000e+00  9.074e-01]
+designs rejeitados (falha do solver) no diretorio de trabalho: 0
+  ativa: volume  g=-3.11e-15

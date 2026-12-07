@@ -1,0 +1,5 @@
+design 90320d1d35 rejeitado (FALHOU:direct): /home/user/su2opt/cases/oneram6_rans/work/dsn_90320d1d35/direct/history.csv: nao convergiu (iter 6000, rms[Rho] -0.25 > -10.0+1.5)
+design 0be5f404e5 rejeitado (FALHOU:direct): /home/user/su2opt/cases/oneram6_rans/work/dsn_0be5f404e5/direct/history.csv: nao convergiu (iter 6000, rms[Rho] -0.77 > -10.0+1.5)
+design 49dc3abaea rejeitado (FALHOU:direct): /home/user/su2opt/cases/oneram6_rans/work/dsn_49dc3abaea/direct/history.csv: nao convergiu (iter 6000, rms[Rho] -1.80 > -10.0+1.5)
+design 393c5095b9 rejeitado (FALHOU:direct): /home/user/su2opt/cases/oneram6_rans/work/dsn_393c5095b9/direct/history.csv: nao convergiu (iter 6000, rms[Rho] -2.62 > -10.0+1.5)
+design 3b2fce7304 rejeitado (FALHOU:direct): /home/user/su2opt/cases/oneram6_rans/work/dsn_3b2fce7304/direct/history.csv: nao convergiu (iter 6000, rms[Rho] -2.74 > -10.0+1.5)

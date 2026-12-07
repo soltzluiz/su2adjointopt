@@ -1,0 +1,4 @@
+Buffet: F0=0.0012458  |grad|max=7.082e-03
+  C_L fixo: dF/dCL=4.3239e-03  dF/da=3.5825e-04/grau  dCL/da=8.2854e-02/grau  Sens_AoA/(dF/da) do adjunto combinado=1.18e-03 (ideal 0)
+DV 79 (7, 5, 1) dir (0.0, 0.0, 1.0): adj=-7.08203e-03  central=-7.10833e-03 (0.37%)  frente=-6.93235e-03 (2.16%)  tras=-7.28432e-03 (2.78%)
+DV 78 (7, 5, 0) dir (0.0, 0.0, 1.0): adj=-6.08947e-03  central=-6.10816e-03 (0.31%)  frente=-6.02989e-03 (0.99%)  tras=-6.18642e-03 (1.57%)

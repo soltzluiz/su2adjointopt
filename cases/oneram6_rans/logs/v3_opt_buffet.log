@@ -1,0 +1,12 @@
+80 DVs, 27 restricoes, funcionais extras por design: ['BUFFET']
+Iteration limit reached    (Exit mode 9)
+            Current function value: 0.9686604622937383
+            Iterations: 2
+            Function evaluations: 3
+            Gradient evaluations: 3
+Iteration limit reached
+CD: 0.0163571 -> 0.0158444 (-3.13%)   design d3f4b62717
+BUFFET: 1.2458e-03 -> 1.2461e-03
+  ativa: volume  g=-2.44e-15
+  ativa: BUFFET <= 1 x baseline  g=-2.33e-04
+designs rejeitados (falha do SU2) em /home/user/su2opt/cases/oneram6_rans/work: 5

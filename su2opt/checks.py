@@ -1,0 +1,92 @@
+"""Verificacoes que o usuario roda ANTES de otimizar um caso novo.
+
+    check   pre-voo: deteccao automatica, convencao dos eixos da caixa, restricoes montam, SU2_DEF x ffd.py
+    grad    adjunto x diferencas finitas (frente, tras e central) nos DVs de maior gradiente
+"""
+import os
+
+import numpy as np
+
+from . import ffd, su2
+from .config import OBJECTIVES
+from .constraints import ConstraintSet
+from .pipeline import FORCED
+
+
+def preflight(case, pipe):
+    c, m = case, pipe.mesh
+    print(f"caso {c.name}: SOLVER={c.solver}  objetivo={c.objective} (coluna {c.obj_col}, adjunto *{c.adj_suffix})"
+          f"  C_L fixo={c.fixed_cl}")
+    print(f"paredes={c.markers}  simetria={c.sym_markers}  monitorados={c.monitoring}  caixa={pipe.tag} "
+          f"grau={m['ffd_degree']}")
+    print(f"camadas fixas={pipe.fix}  DVs={pipe.ndv}  direcoes={c.dv_directions}  scale={c.dv_scale} bound={c.dv_bound}")
+    print(f"etapas com solver_<etapa>.cfg: {[s for s, v in c.stage_cfg.items() if v] or 'nenhuma'}")
+
+    # convencao i=corda, j=envergadura, k=espessura: extensao da superficie ao longo das arestas da caixa
+    C, X = m["ffd_corners"], m["xyz"][m["ffd_nodes"]]
+    ext = [np.ptp(X @ (e / np.linalg.norm(e))) for e in (C[1] - C[0], C[3] - C[0], C[4] - C[0])]
+    print(f"extensao da superficie ao longo de i/j/k: {np.round(ext, 4)}")
+    if not ext[2] < min(ext[0], ext[1]):
+        raise SystemExit("convencao violada: k (espessura) deve ser a menor extensao (i=corda, j=envergadura)")
+    if ext[1] < ext[0]:
+        print("  aviso: extensao em j (envergadura) menor que em i (corda) - conferir a ordem dos vertices")
+
+    for k, v in FORCED.items():
+        if c.cfg.get(k, v).split()[0] != v:
+            print(f"  aviso: {k}={c.cfg[k]} no solver.cfg sera sobrescrito por {v} (ver pipeline.FORCED)")
+    wrt = c.cfg.get("OUTPUT_WRT_FREQ", "1").strip("() ").split(",")[0]
+    if int(float(wrt)) < 1000:
+        print("  aviso: OUTPUT_WRT_FREQ baixo grava arquivos a cada poucas iteracoes (lento)")
+
+    cons = ConstraintSet(c, pipe)   # tambem verifica nos da parede dentro da caixa e cortes nas estacoes
+    print(f"restricoes: {len(cons.names)} ({len(cons.geo.names) if cons.geo else 0} geometricas"
+          f"{', aerodinamicas: ' + str(cons.functionals) if cons.functionals else ''})")
+    if cons.geo:
+        print(f"  q0 geometrico min/max = {cons.geo.q0.min():.4g}/{cons.geo.q0.max():.4g}")
+
+    rng = np.random.default_rng(0)
+    dv = 0.1 * c.dv_scale * rng.uniform(-1, 1, pipe.ndv)
+    d = os.path.join(c.work, "check_ffd")
+    pipe.step2_deform(d, dv)
+    dX = ffd.read_su2(os.path.join(d, "mesh_def.su2"))["xyz"][m["ffd_nodes"]] - X
+    err = np.abs(dX - ffd.displacement(m, pipe.dvs, dv)).max()
+    print(f"SU2_DEF x ffd.py: erro max {err:.2e} (deslocamento max {np.abs(dX).max():.2e})")
+    if err > 1e-8 * max(1.0, np.abs(X).max()):
+        raise SystemExit("FFD Python diverge do SU2_DEF")
+    print("pre-voo ok. Proximo: 'grad' (adjunto x diferencas finitas) antes de otimizar.")
+
+
+def grad_check(case, pipe, n=2, h=1e-3, functional=None):
+    """Compara o gradiente adjunto com diferencas finitas do primal (a C_L fixo, se o caso for a C_L fixo).
+    functional=None testa o objetivo; um nome (ex.: BUFFET) testa o adjunto da restricao aerodinamica.
+    Frente e tras separados: se diferem, a funcao tem degrau/joelho em dv=0 (HANDOFF 15) e a central engana."""
+    fun = [functional] if functional else []
+    base = pipe.evaluate(np.zeros(pipe.ndv), fun)
+    col = OBJECTIVES[functional][1] if functional else case.obj_col
+    F0 = base["functionals"][functional]["value"] if functional else base["J"]
+    g = np.array(base["functionals"][functional]["grad"] if functional else base["grad"])
+    print(f"{col}: F0={F0:.6g}  |grad|max={np.abs(g).max():.3e}")
+    if functional and "dF_dCL" in base["functionals"][functional]:
+        f = base["functionals"][functional]
+        print(f"  C_L fixo: dF/dCL={f['dF_dCL']:.4e}  dF/da={f['dF_dalpha']:.4e}/grau  dCL/da={f['dCL_dalpha']:.4e}/grau"
+              f"  Sens_AoA/(dF/da) do adjunto combinado={f.get('sens_aoa_ratio', float('nan')):.2e} (ideal 0)")
+    for k in np.argsort(-np.abs(g))[:n]:
+        F = []
+        for s in (+1, -1):
+            dv = np.zeros(pipe.ndv)
+            dv[k] = s * h
+            d = os.path.join(case.work, "fd", f"dv{k}_h{h:g}_{'p' if s > 0 else 'm'}")
+            hist = os.path.join(d, "direct", case.history)
+            if os.path.exists(hist):   # reaproveita a rodada de um teste anterior
+                hh = su2.read_history(hist)
+            else:
+                pipe.step2_deform(os.path.join(d, "deform"), dv)
+                hh = pipe.step3_primal(os.path.join(d, "direct"), os.path.join(d, "deform", "mesh_def.su2"))
+            F.append(hh[col])
+        fw, bw, fd = (F[0] - F0) / h, (F0 - F[1]) / h, (F[0] - F[1]) / (2 * h)
+        err = lambda ref: abs(g[k] - ref) / abs(ref) if ref else float("inf")
+        print(f"DV {k} {pipe.dvs[k][:3]} dir {pipe.dvs[k][3]}: adj={g[k]:+.5e}  central={fd:+.5e} ({err(fd):.2%})"
+              f"  frente={fw:+.5e} ({err(fw):.2%})  tras={bw:+.5e} ({err(bw):.2%})", flush=True)
+        if abs(fw - bw) > 0.2 * max(abs(fw), abs(bw)):
+            print(f"  aviso: frente e tras diferem {abs(fw - bw) / max(abs(fw), abs(bw)):.0%}: funcao nao suave em "
+                  f"dv=0 (degrau no solver) ou h grande; compare o adjunto com o lado suave / repita com h menor")

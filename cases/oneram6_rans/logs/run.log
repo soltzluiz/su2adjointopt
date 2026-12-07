@@ -1,0 +1,7 @@
+caso oneram6_rans: SOLVER=RANS  objetivo=DRAG (CD, adjunto *_cd)  C_L fixo=True
+paredes=['WING']  simetria=['SYMMETRY']  caixa=BOX grau=[7, 5, 1]
+camadas fixas={'i': [], 'j': [0], 'k': []}  DVs=80  direcoes=[(0.0, 0.0, 1.0)]
+extensao da superficie ao longo de i/j/k: [1.1411 1.6    0.0788]
+restricoes geometricas: 26; q0 min/max = 0.003609/0.07134
+SU2_DEF x ffd.py: erro max 6.83e-11 (deslocamento max 2.88e-04)
+pre-voo ok. Proximo: 'grad' (adjunto x diferencas finitas) antes de otimizar.

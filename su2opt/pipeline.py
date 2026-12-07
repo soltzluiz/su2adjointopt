@@ -1,0 +1,282 @@
+"""Cadeia de chamadas do SU2 (uma por etapa) e cache por design. Nao sabe nada de otimizador nem de restricoes.
+
+    1  SU2_DEF FFD_SETTING   caixa FFD na malha baseline            (uma vez: work/setup/mesh_ffd.su2)
+    2  SU2_DEF               deforma a malha para o vetor dv TOTAL  (sempre a partir do baseline, nunca acumulado)
+    3  SU2_CFD               primal na malha deformada
+    4  SU2_CFD_AD            adjunto discreto do objetivo
+    5  SU2_DOT_AD            projecao do adjunto nos DVs (inclui o adjunto da deformacao de malha)
+    +  funcionais extras (restricoes aerodinamicas): 4 e 5 de novo com outro OBJECTIVE_FUNCTION
+
+Cada design vive em work/dsn_<hash(dv)>/ com result.json; pedir o mesmo dv de novo nao roda nada.
+Configuracao de cada etapa = solver.cfg + FORCED + condicao de voo (optimizer.yaml) + solver_<etapa>.cfg + chaves
+da etapa (nesta ordem). work/stamp.json guarda o que gerou o cache; mudou -> erro pedindo 'clean'.
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+
+import numpy as np
+
+from . import ffd, su2
+from .config import COMBO_SUFFIX, OBJECTIVES
+
+# Chaves que o framework impoe, com o motivo (HANDOFF, achados 1 e 6):
+#   FFD_CONTINUITY: 2ND_DERIVATIVE congela as 3 primeiras camadas sem aviso -> DVs mortos
+#   SENS_REMOVE_SHARP: no adjunto discreto usa eps = coef * 1 m e zera a sensibilidade da asa
+FORCED = {"FFD_CONTINUITY": "NO_DERIVATIVE", "SENS_REMOVE_SHARP": "NO"}
+
+
+class Pipeline:
+    def __init__(self, case):
+        self.c = case
+        self._mesh = None
+        self._stamped = False
+
+    def check_stamp(self):
+        """Recusa misturar no cache resultados de configuracoes diferentes (ex.: C_L fixo x alfa fixo)."""
+        if getattr(self, "_stamped", False):
+            return
+        path, now = os.path.join(self.c.work, "stamp.json"), json.loads(json.dumps(self.c.stamp()))
+        if os.path.exists(path):
+            old = json.load(open(path))
+            diff = [k for k in now if old.get(k) != now[k]]
+            if diff:
+                raise SystemExit(f"{self.c.work} foi gerado com outra configuracao ({', '.join(diff)} mudou). "
+                                 f"Rode 'clean' (ou aponte 'work:' do design.yaml para outra pasta).")
+        else:
+            os.makedirs(self.c.work, exist_ok=True)
+            json.dump(now, open(path, "w"), indent=1)
+        self._stamped = True
+
+    # ---------------- malha com FFD e lista de DVs ---------------------------------------------------------------
+    @property
+    def mesh(self):
+        """Malha com a caixa FFD (saida da etapa 1); define camadas fixas e a lista de DVs."""
+        if self._mesh is None:
+            if not os.path.exists(self.c.mesh_ffd):
+                raise SystemExit(f"{self.c.mesh_ffd} nao existe: rode 'setup' primeiro")
+            self._mesh = ffd.read_su2(self.c.mesh_ffd)
+            self.fix = ffd.auto_fixed_layers(self._mesh) if self.c.dv_fix == "auto" else \
+                {k: list(self.c.dv_fix.get(k, [])) for k in "ijk"}
+            self.dvs = ffd.dv_list(self._mesh["ffd_degree"], self.c.dv_directions, self.fix)
+            self.tag = self._mesh.get("ffd_tag", self.c.ffd_tag)
+        return self._mesh
+
+    @property
+    def ndv(self):
+        self.mesh
+        return len(self.dvs)
+
+    def dv_cfg(self, dv):
+        """DV_KIND/DV_PARAM/DV_VALUE. SU2_DEF e SU2_DOT leem estas (DEFINITION_DV e so do python do SU2)."""
+        self.mesh
+        return {"DV_KIND": ", ".join(["FFD_CONTROL_POINT"] * len(self.dvs)),
+                "DV_PARAM": "; ".join(f"( {self.tag}, {i}, {j}, {k}, {d[0]:g}, {d[1]:g}, {d[2]:g} )"
+                                      for i, j, k, d in self.dvs),
+                "DV_VALUE": ", ".join(f"{v:.12e}" for v in dv)}
+
+    # ---------------- infraestrutura -----------------------------------------------------------------------------
+    def _cfg(self, stage, keys):
+        c = self.c
+        ov = {"DV_MARKER": f"( {', '.join(c.markers)} )", **FORCED, **c.condition_keys, **c.stage_cfg[stage], **keys}
+        if not c.ffd_from_mesh:
+            ov["FFD_DEFINITION"] = "(" + ", ".join([c.ffd_tag] + [f"{x:g}" for x in c.ffd_definition]) + ")"
+            ov["FFD_DEGREE"] = "(" + ", ".join(map(str, c.ffd_degree)) + ")"
+        return ov
+
+    def _step(self, stage, d, exe, keys, expect, nproc=None):
+        """Escreve <d>/<etapa>.cfg e roda o executavel em d. Devolve a configuracao efetiva (dict)."""
+        os.makedirs(d, exist_ok=True)
+        ov = self._cfg(stage, keys)
+        cfg = os.path.join(d, stage + ".cfg")
+        su2.write_cfg(self.c.cfg_path, ov, cfg)
+        su2.run(exe, cfg, d, nproc or self.c.nproc, expect)
+        return {**self.c.cfg, **ov}
+
+    def _converged(self, d, eff):
+        return su2.check_converged(os.path.join(d, self.c.history), int(eff.get("ITER", 999999)),
+                                   float(eff.get("CONV_RESIDUAL_MINVAL", -8)), self.c.residual_margin,
+                                   self.c.residual_other_max)
+
+    @staticmethod
+    def _link(src, dst):
+        if os.path.lexists(dst):
+            os.remove(dst)
+        os.symlink(src, dst)
+
+    def _link_primal(self, primal_dir, d, copy=False):
+        """Solucao do primal como entrada de outra rodada. flow.meta tem nome fixo no SU2 e leva o AoA do C_L fixo
+        e dCD/dCL: sem ele o adjunto usa o AoA do cfg (gradiente errado, HANDOFF 7).
+        copy=True para um PRIMAL de restart: ele regrava restart e flow.meta com o mesmo nome, e por um link
+        sobrescreveria os arquivos do primal original."""
+        os.makedirs(d, exist_ok=True)
+        def put(a, b):
+            if os.path.lexists(b):
+                os.remove(b)   # nunca escrever atraves de um link antigo
+            (shutil.copy if copy else os.symlink)(a, b)
+        put(os.path.join(primal_dir, self.c.restart_flow), os.path.join(d, self.c.solution_flow))
+        meta = os.path.join(primal_dir, "flow.meta")
+        if os.path.exists(meta):
+            put(meta, os.path.join(d, "flow.meta"))
+
+    # ---------------- etapas -------------------------------------------------------------------------------------
+    def step1_ffd_box(self):
+        self.check_stamp()
+        d = os.path.dirname(self.c.mesh_ffd)
+        os.makedirs(d, exist_ok=True)
+        if self.c.ffd_from_mesh:
+            shutil.copy(self.c.mesh, self.c.mesh_ffd)
+        else:
+            base = os.path.join(d, "mesh_base.su2")
+            ffd.strip_ffd(self.c.mesh, base)   # malha pode trazer bloco FFD antigo/parcial (HANDOFF 10)
+            self._step("setup", d, "SU2_DEF",
+                       {"MESH_FILENAME": base, "MESH_OUT_FILENAME": "mesh_ffd.su2", "DV_KIND": "FFD_SETTING",
+                        "DV_PARAM": "( 1.0 )", "DV_VALUE": "0.0"}, ["mesh_ffd.su2"], nproc=1)
+        self._mesh = None
+
+    def step2_deform(self, d, dv):
+        self._step("deform", d, "SU2_DEF", {"MESH_FILENAME": self.c.mesh_ffd, "MESH_OUT_FILENAME": "mesh_def.su2",
+                                             "DEFORM_CONSOLE_OUTPUT": "YES", **self.dv_cfg(dv)}, ["mesh_def.su2"])
+        su2.check_deform(os.path.join(d, "SU2_DEF.log"))
+
+    def step3_primal(self, d, mesh, keys=None):
+        eff = self._step("primal", d, "SU2_CFD", {"MATH_PROBLEM": "DIRECT", "MESH_FILENAME": mesh,
+                                                  "RESTART_SOL": "NO", **(keys or {})},
+                         [self.c.restart_flow, self.c.history])
+        return self._converged(d, eff)
+
+    def step4_adjoint(self, d, mesh, primal_dir, suffix, keys=None):
+        self._link_primal(primal_dir, d)
+        eff = self._step("adjoint", d, "SU2_CFD_AD", {"MATH_PROBLEM": "DISCRETE_ADJOINT", "MESH_FILENAME": mesh,
+                                                      "RESTART_SOL": "NO", **(keys or {})},
+                         [self.c.adj_files(suffix)[0]])
+        return self._converged(d, eff)
+
+    def step5_dot(self, d, mesh, adjoint_dir, suffix, keys=None):
+        os.makedirs(d, exist_ok=True)
+        restart, solution = self.c.adj_files(suffix)
+        self._link(os.path.join(adjoint_dir, restart), os.path.join(d, solution))
+        self._step("dot", d, "SU2_DOT_AD", {"MATH_PROBLEM": "DISCRETE_ADJOINT", "MESH_FILENAME": mesh,
+                                            "GRAD_OBJFUNC_FILENAME": "of_grad.dat",
+                                            **self.dv_cfg(np.zeros(self.ndv)), **(keys or {})}, ["of_grad.dat"])
+        g = np.array(su2.read_grad(os.path.join(d, "of_grad.dat")))
+        if len(g) != self.ndv:
+            raise RuntimeError(f"of_grad.dat com {len(g)} valores, esperado {self.ndv}")
+        return g
+
+    # ---------------- funcional extra (restricao aerodinamica) ---------------------------------------------------
+    def functional(self, d, mesh, name):
+        """Valor e gradiente de um funcional F do SU2 (ex.: BUFFET) no design ja resolvido em d/direct.
+
+        C_L fixo: o otimizador ve F a C_L constante, dF/dx|CL = dF/dx|a - (dF/dCL) dCL/dx|a. O SU2 so aplica essa
+        correcao ao CD e aos momentos (CEulerSolver::Evaluate_ObjFunc). Aqui:
+          a) dF/dCL por diferenca central em alfa: 2 primais curtos a alfa fixo = alfa* +- dalpha (restart);
+          b) adjunto do objetivo combinado F - (dF/dCL) CL  (OBJECTIVE_FUNCTION=(LIFT.., F..), sufixo _combo).
+        Verificacao gratis: o Sens_AoA desse adjunto deve ser ~0 (dF/da - dF/dCL dCL/da = 0); fica em 'sens_aoa_ratio'.
+        """
+        c = self.c
+        col = OBJECTIVES[name][1]
+        h = su2.read_history(os.path.join(d, "direct", c.history))
+        out = {"value": h[col]}
+        n = len(c.monitoring)
+        keys = {"HISTORY_OUTPUT": "( ITER, RMS_RES, SENSITIVITY )"}
+        if c.fixed_cl:
+            a0, da, r = h["AoA"], c.fixed_cl_dalpha, {}
+            for s, tag in ((+1, "p"), (-1, "m")):
+                dd = os.path.join(d, f"direct_{name.lower()}_a{tag}")
+                done = os.path.join(dd, c.history)
+                if os.path.exists(done) and os.path.exists(os.path.join(dd, c.restart_flow)):
+                    r[s] = su2.read_history(done)       # ja rodado (ex.: so o adjunto precisou refazer)
+                    continue
+                self._link_primal(os.path.join(d, "direct"), dd, copy=True)
+                # DISCARD_INFILES: senao o SU2 troca o AOA pelo do flow.meta (CSolver::Read_SU2_Restart_Metadata)
+                r[s] = self.step3_primal(dd, mesh, {"RESTART_SOL": "YES", "FIXED_CL_MODE": "NO",
+                                                    "DISCARD_INFILES": "YES", "AOA": f"{a0 + s * da:.10f}"})
+            dF, dCL = r[1][col] - r[-1][col], r[1]["CL"] - r[-1]["CL"]
+            k = dF / dCL
+            out.update(dF_dCL=k, dF_dalpha=dF / (2 * da), dCL_dalpha=dCL / (2 * da))
+            # LIFT PRIMEIRO: com o marcador repetido em MARKER_MONITORING, o SU2 soma as forcas so na 1a ocorrencia
+            # (FindMonitoringIndex); o CL na 2a fica 0 e o termo de correcao sumiria. Funcionais como o BUFFET sao
+            # atribuidos a todas as ocorrencias (CNSSolver::Buffet_Monitoring). Verificado pelo Sens_AoA ~ 0.
+            keys.update({"OBJECTIVE_FUNCTION": "( " + ", ".join(["LIFT"] * n + [name] * n) + " )",
+                         "OBJECTIVE_WEIGHT": "( " + ", ".join([f"{-k:.12e}"] * n + ["1.0"] * n) + " )",
+                         "MARKER_MONITORING": "( " + ", ".join(c.monitoring * 2) + " )"})
+            suffix = COMBO_SUFFIX
+        else:
+            keys.update({"OBJECTIVE_FUNCTION": name, "OBJECTIVE_WEIGHT": "1.0"})
+            suffix = OBJECTIVES[name][0]
+        ha = self.step4_adjoint(os.path.join(d, f"adjoint_{name.lower()}"), mesh, os.path.join(d, "direct"),
+                                suffix, keys)
+        g = self.step5_dot(os.path.join(d, f"dot_{name.lower()}"), mesh, os.path.join(d, f"adjoint_{name.lower()}"),
+                           suffix, {k: v for k, v in keys.items() if k != "HISTORY_OUTPUT"})
+        out["grad"] = g.tolist()
+        if c.fixed_cl and "Sens_AoA" in ha and out["dF_dalpha"] != 0:
+            out["sens_aoa_ratio"] = ha["Sens_AoA"] / out["dF_dalpha"]
+            if abs(out["sens_aoa_ratio"]) > 0.1:
+                print(f"  aviso: {name} a C_L fixo: Sens_AoA do adjunto combinado = {out['sens_aoa_ratio']:.2f} x dF/da "
+                      f"(ideal 0): correcao de C_L incompleta, gradiente suspeito", flush=True)
+        return out
+
+    # ---------------- avaliacao com cache ------------------------------------------------------------------------
+    def design_dir(self, dv):
+        key = hashlib.sha1(np.round(np.asarray(dv, float), 12).tobytes()).hexdigest()[:10]
+        return key, os.path.join(self.c.work, f"dsn_{key}")
+
+    def evaluate(self, dv, functionals=()):
+        """Objetivo (+ gradiente) e os funcionais pedidos no design dv. Cache em work/dsn_<hash>/result.json:
+        um design ja avaliado so roda o que falta (ex.: um funcional novo).
+
+        Falha do SU2 (su2.SolverFailure) -> design rejeitado: J = J0 * (1 + fail_penalty), sem gradiente.
+        O line search do SLSQP recua em vez de abortar a otimizacao. O baseline tem que funcionar."""
+        self.check_stamp()
+        dv = np.asarray(dv, float)
+        key, d = self.design_dir(dv)
+        res = os.path.join(d, "result.json")
+        out = json.load(open(res)) if os.path.exists(res) else None
+        new = out is None
+        if out is not None and ("failed" in out or all(f in out.get("functionals", {}) for f in functionals)):
+            return out
+        rms = lambda hh: {k[4:-1]: v for k, v in hh.items() if k.startswith("rms[")}
+        mesh = os.path.join(d, "deform", "mesh_def.su2") if np.any(dv) else self.c.mesh_ffd
+        try:
+            if new:
+                os.makedirs(d, exist_ok=True)
+                np.savetxt(os.path.join(d, "dv.dat"), dv)
+                if np.any(dv):
+                    self.step2_deform(os.path.join(d, "deform"), dv)
+                h = self.step3_primal(os.path.join(d, "direct"), mesh)
+                ha = self.step4_adjoint(os.path.join(d, "adjoint"), mesh, os.path.join(d, "direct"), self.c.adj_suffix)
+                g = self.step5_dot(os.path.join(d, "dot"), mesh, os.path.join(d, "adjoint"), self.c.adj_suffix)
+                out = {"J": h[self.c.obj_col], "CD": h.get("CD"), "CL": h.get("CL"), "AoA": h.get("AoA", h.get("AOA")),
+                       "rms_primal": rms(h), "rms_adjoint": rms(ha), "grad": g.tolist()}
+            out.setdefault("functionals", {})
+            for f in functionals:
+                if f not in out["functionals"]:
+                    out["functionals"][f] = self.functional(d, mesh, f)
+            status = "ok"
+        except su2.SolverFailure as e:
+            if not np.any(dv):
+                raise  # baseline tem que funcionar
+            J0 = self.evaluate(np.zeros_like(dv))["J"]
+            out = {"J": J0 * (1 + self.c.fail_penalty), "CD": None, "CL": None, "AoA": None,
+                   "grad": None, "failed": str(e)}
+            stage = re.search(r"/(deform|direct\w*|adjoint\w*|dot\w*)/", str(e))
+            status = "FALHOU:" + (stage.group(1) if stage else "?")
+            print(f"design {key} rejeitado ({status}): {e}", flush=True)
+            new = True
+        json.dump(out, open(res, "w"))
+        if new:
+            self._log(key, dv, out, status)
+        return out
+
+    def _log(self, key, dv, out, status):
+        """Uma linha por design novo em work/opt_hist.csv (funcionais como NOME=valor na ultima coluna)."""
+        hist = os.path.join(self.c.work, "opt_hist.csv")
+        first = not os.path.exists(hist)
+        fun = " ".join(f"{k}={v['value']:.6e}" for k, v in out.get("functionals", {}).items())
+        with open(hist, "a") as f:
+            if first:
+                f.write("design,J,CD,CL,AoA,dv_max,status,funcionais\n")
+            f.write(f"{key},{out['J']:.8f},{out['CD']},{out['CL']},{out['AoA']},{np.abs(dv).max():.3e},{status},{fun}\n")

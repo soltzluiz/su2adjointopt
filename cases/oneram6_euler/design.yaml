@@ -1,0 +1,24 @@
+# Geometria e variaveis de projeto. Mudou algo aqui? rode 'clean' e 'setup' de novo.
+name: oneram6_euler
+mesh: mesh_ONERAM6_inv.su2
+nproc: 4                      # processos MPI por chamada do SU2 (SU2_NP no ambiente tem prioridade)
+
+ffd:                          # caixa FFD (1 caixa, BEZIER). Convencao: i = corda, j = envergadura, k = espessura
+  tag: WING
+  degree: [10, 8, 1]            # graus em i, j, k (pontos de controle = grau + 1)
+  definition: [               # 8 vertices (x, y, z) na ordem do SU2: 4 de baixo (k=0) e 4 de cima (k=1)
+    -0.0403, 0, -0.04836,
+    0.8463, 0, -0.04836,
+    1.209, 1.2896, -0.04836,
+    0.6851, 1.2896, -0.04836,
+    -0.0403, 0, 0.04836,
+    0.8463, 0, 0.04836,
+    1.209, 1.2896, 0.04836,
+    0.6851, 1.2896, 0.04836
+  ]
+
+dv:
+  directions: [[0.0, 0.0, 1.0]]   # direcoes de deslocamento dos pontos de controle
+  fix: auto                   # auto = camadas cuja face toca a superficie ficam fixas; ou {i: [], j: [0], k: []}
+  scale: 0.01                # x do otimizador = deslocamento / scale
+  bound: 1.0                 # |x| <= bound  (deslocamento maximo = bound * scale)

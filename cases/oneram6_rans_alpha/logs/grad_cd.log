@@ -1,0 +1,3 @@
+CD: F0=0.0163579  |grad|max=7.568e-02
+DV 15 (7, 1, 1) dir (0.0, 0.0, 1.0): adj=-7.56841e-02  central=-5.86281e-02 (29.09%)  frente=-4.12643e-02 (83.41%)  tras=-7.59920e-02 (0.41%)
+  aviso: frente e tras diferem 46%: funcao nao suave em dv=0 (degrau no solver) ou h grande; compare o adjunto com o lado suave / repita com h menor
