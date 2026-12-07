@@ -15,7 +15,9 @@ from .pipeline import FORCED
 
 def preflight(case, pipe):
     c, m = case, pipe.mesh
-    print(f"caso {c.name}: SOLVER={c.solver}  objetivo={c.objective} (coluna {c.obj_col}, adjunto *{c.adj_suffix})"
+    obj = (" + ".join(f"{w:g}*{t}/|{t}0|" for t, w in zip(c.obj_terms, c.obj_weights)) if c.obj_normalized
+           else f"{c.objective} (coluna {c.obj_col})")
+    print(f"caso {c.name}: SOLVER={c.solver}  objetivo={obj} (adjunto *{c.adj_suffix})"
           f"  C_L fixo={c.fixed_cl}")
     print(f"paredes={c.markers}  simetria={c.sym_markers}  monitorados={c.monitoring}  caixa={pipe.tag} "
           f"grau={m['ffd_degree']}")
@@ -26,10 +28,12 @@ def preflight(case, pipe):
     C, X = m["ffd_corners"], m["xyz"][m["ffd_nodes"]]
     ext = [np.ptp(X @ (e / np.linalg.norm(e))) for e in (C[1] - C[0], C[3] - C[0], C[4] - C[0])]
     print(f"extensao da superficie ao longo de i/j/k: {np.round(ext, 4)}")
-    if not ext[2] < min(ext[0], ext[1]):
-        raise SystemExit("convencao violada: k (espessura) deve ser a menor extensao (i=corda, j=envergadura)")
-    if ext[1] < ext[0]:
-        print("  aviso: extensao em j (envergadura) menor que em i (corda) - conferir a ordem dos vertices")
+    wing = {"thickness", "le_radius"} & {y["type"] for y in c.constraints}
+    if wing:   # cortes em v = cte e espessura em w: so fazem sentido com a convencao de asa
+        if not ext[2] < min(ext[0], ext[1]):
+            raise SystemExit(f"{sorted(wing)} exige k (espessura) como a menor extensao (i=corda, j=envergadura)")
+        if ext[1] < ext[0]:
+            print("  aviso: extensao em j (envergadura) menor que em i (corda) - conferir a ordem dos vertices")
 
     for k, v in FORCED.items():
         if c.cfg.get(k, v).split()[0] != v:
@@ -42,7 +46,16 @@ def preflight(case, pipe):
     print(f"restricoes: {len(cons.names)} ({len(cons.geo.names) if cons.geo else 0} geometricas"
           f"{', aerodinamicas: ' + str(cons.functionals) if cons.functionals else ''})")
     if cons.geo:
-        print(f"  q0 geometrico min/max = {cons.geo.q0.min():.4g}/{cons.geo.q0.max():.4g}")
+        for it in cons.geo.items:
+            if hasattr(it, "report"):
+                print("  " + it.report())
+        rel = [it._q0 for it in cons.geo.items if not getattr(it, "absolute", False)]
+        if rel:
+            q0 = np.concatenate(rel)
+            print(f"  q0 geometrico (relativas) min/max = {q0.min():.4g}/{q0.max():.4g}")
+        if len(cons.geo.names) > 1000:
+            print(f"  aviso: {len(cons.geo.names)} restricoes geometricas; o SLSQP fica lento (aumente a folga minima "
+                  "ou amostre a ferragem mais esparsa longe da pele)")
 
     rng = np.random.default_rng(0)
     dv = 0.1 * c.dv_scale * rng.uniform(-1, 1, pipe.ndv)
@@ -62,7 +75,8 @@ def grad_check(case, pipe, n=2, h=1e-3, functional=None):
     Frente e tras separados: se diferem, a funcao tem degrau/joelho em dv=0 (HANDOFF 15) e a central engana."""
     fun = [functional] if functional else []
     base = pipe.evaluate(np.zeros(pipe.ndv), fun)
-    col = OBJECTIVES[functional][1] if functional else case.obj_col
+    col = OBJECTIVES[functional][1] if functional else case.obj_col or case.objective
+    value = (lambda hh: hh[col]) if functional else pipe.objective_value
     F0 = base["functionals"][functional]["value"] if functional else base["J"]
     g = np.array(base["functionals"][functional]["grad"] if functional else base["grad"])
     print(f"{col}: F0={F0:.6g}  |grad|max={np.abs(g).max():.3e}")
@@ -82,7 +96,7 @@ def grad_check(case, pipe, n=2, h=1e-3, functional=None):
             else:
                 pipe.step2_deform(os.path.join(d, "deform"), dv)
                 hh = pipe.step3_primal(os.path.join(d, "direct"), os.path.join(d, "deform", "mesh_def.su2"))
-            F.append(hh[col])
+            F.append(value(hh))
         fw, bw, fd = (F[0] - F0) / h, (F0 - F[1]) / h, (F[0] - F[1]) / (2 * h)
         err = lambda ref: abs(g[k] - ref) / abs(ref) if ref else float("inf")
         print(f"DV {k} {pipe.dvs[k][:3]} dir {pipe.dvs[k][3]}: adj={g[k]:+.5e}  central={fd:+.5e} ({err(fd):.2%})"

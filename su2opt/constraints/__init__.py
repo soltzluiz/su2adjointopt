@@ -4,6 +4,7 @@ Tipos (uma linha de constraints.yaml cada; 'enabled: false' desliga sem apagar):
     thickness   espessura local         stations, xc, min_frac        (geometrica, Python)
     le_radius   raio do bordo de ataque  stations, min_frac, k_le      (geometrica, Python)
     volume      volume interno          min_frac                      (geometrica, Python)
+    clearance   ferragem interna: distancia pele-pontos XYZ >= folga   points, clearance, rho   (geometrica, Python)
     buffet      descolamento (sensor de Kenway-Martins do SU2)  max | max_rel     (aerodinamica, adjunto)
     aero        qualquer funcional do SU2 (functional: LIFT, MOMENT_Y, ...)  max | min | max_rel | min_rel
                 (LIFT so faz sentido a alfa fixo: optimizer.yaml/condition/mode: fixed_alpha)
@@ -12,6 +13,7 @@ Para criar um tipo novo: classe em geometric.py (Python puro) ou AeroBound (func
 """
 import numpy as np
 
+from . import clearance
 from .aero import AeroBound
 from .geometric import GeometricSet, LERadius, Surface, Thickness, Volume
 
@@ -24,12 +26,13 @@ BUILDERS = {
     "le_radius": (lambda s, c, y: LERadius(s, y.get("stations", DEFAULT_STATIONS), y.get("min_frac", 0.90),
                                            int(y.get("k_le", 2))), ("stations", "min_frac", "k_le")),
     "volume": (lambda s, c, y: Volume(s, y.get("min_frac", 1.0)), ("min_frac",)),
+    "clearance": (clearance.build, ("points", "clearance", "rho")),
     "buffet": (lambda s, c, y: AeroBound("BUFFET", y.get("max"), None, y.get("max_rel"), None, c.viscous, c.fixed_cl),
                ("max", "max_rel")),
     "aero": (lambda s, c, y: AeroBound(y["functional"], y.get("max"), y.get("min"), y.get("max_rel"),
                                        y.get("min_rel"), c.viscous, c.fixed_cl), ("functional", "max", "min", "max_rel", "min_rel")),
 }
-GEOMETRIC = ("thickness", "le_radius", "volume")
+GEOMETRIC = ("thickness", "le_radius", "volume", "clearance")
 
 
 class ConstraintSet:
@@ -46,6 +49,8 @@ class ConstraintSet:
             bad = set(y) - set(keys) - {"type", "enabled"}
             if bad:
                 raise SystemExit(f"constraints.yaml ({t}): chave(s) desconhecida(s) {sorted(bad)}; validas: {list(keys)}")
+            if t == "clearance" and "points" not in y:
+                raise SystemExit("constraints.yaml (clearance): falta 'points' (arquivo(s) x y z da ferragem)")
             if t in GEOMETRIC:
                 if surf is None:
                     surf = Surface(pipeline.mesh, pipeline.dvs, case.markers, case.sym_markers)

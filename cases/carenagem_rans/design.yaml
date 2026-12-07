@@ -1,0 +1,36 @@
+# Carenagem de trem de pouso - RANS. Geometria e variaveis de projeto.
+# O QUE PREENCHER (o framework recusa rodar enquanto houver PREENCHER):
+#   1. copie a malha para esta pasta como malha.su2 (ou troque 'mesh')
+#   2. boundaries: nomes dos marcadores da malha (MARKER_TAG do .su2); todo marcador precisa aparecer em um grupo
+#   3. ffd/definition: os 8 vertices da caixa FFD
+#   4. ferragem.xyz: os pontos da ferragem interna (restricao 'clearance' do constraints.yaml)
+#   5. solver.cfg: REYNOLDS_NUMBER e REYNOLDS_LENGTH
+# Mudou algo aqui depois de rodar? 'clean' e 'setup' de novo.
+name: carenagem_rans
+mesh: malha.su2
+nproc: 4                      # processos MPI por chamada do SU2 (SU2_NP no ambiente tem prioridade)
+work: work
+
+boundaries:                   # nomes dos marcadores da malha (gera MARKER_* do SU2 em todas as etapas)
+  deform: [PREENCHER]         # superficie(s) que o FFD deforma: a carenagem. Tem que estar toda dentro da caixa
+  walls: [PREENCHER]          # TODAS as paredes (carenagem, perna, roda, fuselagem...): parede viscosa adiabatica.
+                              #   Arrasto e area descolada do objetivo sao somados sobre estas paredes.
+  farfield: [PREENCHER]       # campo distante
+  symmetry: []                # semi-modelo: [nome do plano de simetria]
+
+ffd:                          # caixa FFD (1 caixa, BEZIER)
+  tag: BOX
+  degree: [5, 3, 3]           # graus em i, j, k (pontos de controle = grau + 1 por direcao)
+  # 8 vertices (x, y, z) na ordem do SU2: face k=0 (vertices 1-4) e face k=1 (5-8), cada face no mesmo sentido:
+  #   1 (i0,j0)  2 (i1,j0)  3 (i1,j1)  4 (i0,j1)   ->   5..8 = os mesmos com k=1
+  # Ex. caixa alinhada aos eixos [x0,x1]x[y0,y1]x[z0,z1]:
+  #   [x0,y0,z0, x1,y0,z0, x1,y1,z0, x0,y1,z0,  x0,y0,z1, x1,y0,z1, x1,y1,z1, x0,y1,z1]
+  # Uma face da caixa que toca a superficie (ex.: juncao com a perna/fuselagem) tem a camada de pontos fixa (fix: auto).
+  definition: PREENCHER
+
+dv:
+  directions: [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]   # pontos de controle movem em y e z (lateral e vertical)
+  fix: auto                   # auto = camadas cuja face toca a superficie ficam fixas (C0 na juncao);
+                              #   para C1 na juncao fixe 2 camadas, ex.: {i: [], j: [], k: [0, 1]}
+  scale: auto                 # x do otimizador = deslocamento / scale; auto = 1% da menor aresta da caixa
+  bound: 2.0                  # |x| <= bound -> deslocamento maximo de um ponto de controle = 2% da menor aresta

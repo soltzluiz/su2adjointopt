@@ -20,7 +20,7 @@ import shutil
 import numpy as np
 
 from . import ffd, su2
-from .config import COMBO_SUFFIX, OBJECTIVES
+from .config import COMBO_SUFFIX, OBJECTIVES, adj_suffix, objective_keys
 
 # Chaves que o framework impoe, com o motivo (HANDOFF, achados 1 e 6):
 #   FFD_CONTINUITY: 2ND_DERIVATIVE congela as 3 primeiras camadas sem aviso -> DVs mortos
@@ -80,7 +80,8 @@ class Pipeline:
     # ---------------- infraestrutura -----------------------------------------------------------------------------
     def _cfg(self, stage, keys):
         c = self.c
-        ov = {"DV_MARKER": f"( {', '.join(c.markers)} )", **FORCED, **c.condition_keys, **c.stage_cfg[stage], **keys}
+        ov = {"DV_MARKER": f"( {', '.join(c.markers)} )", **c.boundary_keys, **FORCED, **c.condition_keys,
+              **c.stage_cfg[stage], **keys}
         if not c.ffd_from_mesh:
             ov["FFD_DEFINITION"] = "(" + ", ".join([c.ffd_tag] + [f"{x:g}" for x in c.ffd_definition]) + ")"
             ov["FFD_DEGREE"] = "(" + ", ".join(map(str, c.ffd_degree)) + ")"
@@ -166,6 +167,49 @@ class Pipeline:
             raise RuntimeError(f"of_grad.dat com {len(g)} valores, esperado {self.ndv}")
         return g
 
+    # ---------------- objetivo ------------------------------------------------------------------------------------
+    # Sem optimizer.yaml/objective: J = coluna do OBJECTIVE_FUNCTION do solver.cfg (como antes).
+    # Com ele: J = sum w_i F_i / |F_i0|, F_i0 = valor no baseline (work/objective_norm.json, gravado pelo primal do
+    # baseline). O adjunto roda o mesmo combinado com pesos w_i/|F_i0| -> gradiente de J direto, um adjunto so.
+    def _norm_path(self):
+        return os.path.join(self.c.work, "objective_norm.json")
+
+    def obj_norm(self):
+        p = self._norm_path()
+        return json.load(open(p)) if os.path.exists(p) else None
+
+    def objective_value(self, h):
+        c = self.c
+        if not c.obj_normalized:
+            return h[c.obj_col]
+        F0 = self.obj_norm()
+        return sum(w * h[OBJECTIVES[t][1]] / abs(F0[t]) for t, w in zip(c.obj_terms, c.obj_weights))
+
+    def _obj_weights(self):
+        """Pesos de J (w_i/|F_i0|) e o fator s = max|peso|. O SU2 recebe pesos/s (max 1): o residuo do adjunto escala
+        com os pesos (1/B0 ~ 1e3 somaria 3 ordens e o criterio absoluto de convergencia rejeitaria um adjunto
+        convergido, HANDOFF 37). O gradiente do SU2 volta multiplicado por s."""
+        F0 = self.obj_norm()
+        w = [wi / abs(F0[t]) for t, wi in zip(self.c.obj_terms, self.c.obj_weights)]
+        return w, max(abs(x) for x in w)
+
+    def objective_run_keys(self):
+        c = self.c
+        if not c.obj_normalized:
+            return {}
+        w, sc = self._obj_weights()
+        return objective_keys(c.obj_terms, [x / sc for x in w], c.monitoring)
+
+    def objective_grad_scale(self):
+        return self._obj_weights()[1] if self.c.obj_normalized else 1.0
+
+    def _save_norm(self, h):
+        F0 = {t: h[OBJECTIVES[t][1]] for t in self.c.obj_terms}
+        zero = [t for t, v in F0.items() if v == 0]
+        if zero:
+            raise SystemExit(f"objetivo combinado: {zero} = 0 no baseline, nao da para normalizar")
+        json.dump(F0, open(self._norm_path(), "w"), indent=1)
+
     # ---------------- funcional extra (restricao aerodinamica) ---------------------------------------------------
     def functional(self, d, mesh, name):
         """Valor e gradiente de um funcional F do SU2 (ex.: BUFFET) no design ja resolvido em d/direct.
@@ -205,8 +249,9 @@ class Pipeline:
                          "MARKER_MONITORING": "( " + ", ".join(c.monitoring * 2) + " )"})
             suffix = COMBO_SUFFIX
         else:
-            keys.update({"OBJECTIVE_FUNCTION": name, "OBJECTIVE_WEIGHT": "1.0"})
-            suffix = OBJECTIVES[name][0]
+            keys.update({"OBJECTIVE_FUNCTION": name, "OBJECTIVE_WEIGHT": "1.0",
+                         "MARKER_MONITORING": "( " + ", ".join(c.monitoring) + " )"})
+            suffix = adj_suffix([name], n)   # n>1 marcadores: o SU2 repete o objetivo -> _combo
         ha = self.step4_adjoint(os.path.join(d, f"adjoint_{name.lower()}"), mesh, os.path.join(d, "direct"),
                                 suffix, keys)
         g = self.step5_dot(os.path.join(d, f"dot_{name.lower()}"), mesh, os.path.join(d, f"adjoint_{name.lower()}"),
@@ -240,6 +285,8 @@ class Pipeline:
             return out
         rms = lambda hh: {k[4:-1]: v for k, v in hh.items() if k.startswith("rms[")}
         mesh = os.path.join(d, "deform", "mesh_def.su2") if np.any(dv) else self.c.mesh_ffd
+        if new and self.c.obj_normalized and np.any(dv) and self.obj_norm() is None:
+            self.evaluate(np.zeros_like(dv))     # normalizacao do objetivo vem do baseline
         try:
             if new:
                 os.makedirs(d, exist_ok=True)
@@ -247,10 +294,18 @@ class Pipeline:
                 if np.any(dv):
                     self.step2_deform(os.path.join(d, "deform"), dv)
                 h = self.step3_primal(os.path.join(d, "direct"), mesh)
-                ha = self.step4_adjoint(os.path.join(d, "adjoint"), mesh, os.path.join(d, "direct"), self.c.adj_suffix)
-                g = self.step5_dot(os.path.join(d, "dot"), mesh, os.path.join(d, "adjoint"), self.c.adj_suffix)
-                out = {"J": h[self.c.obj_col], "CD": h.get("CD"), "CL": h.get("CL"), "AoA": h.get("AoA", h.get("AOA")),
-                       "rms_primal": rms(h), "rms_adjoint": rms(ha), "grad": g.tolist()}
+                if self.c.obj_normalized and not np.any(dv):
+                    self._save_norm(h)
+                keys = self.objective_run_keys()
+                ha = self.step4_adjoint(os.path.join(d, "adjoint"), mesh, os.path.join(d, "direct"), self.c.adj_suffix,
+                                        {**keys, "HISTORY_OUTPUT": "( ITER, RMS_RES, SENSITIVITY )"} if keys else None)
+                g = self.step5_dot(os.path.join(d, "dot"), mesh, os.path.join(d, "adjoint"), self.c.adj_suffix,
+                                   keys or None)
+                out = {"J": self.objective_value(h), "CD": h.get("CD"), "CL": h.get("CL"),
+                       "AoA": h.get("AoA", h.get("AOA")), "rms_primal": rms(h), "rms_adjoint": rms(ha),
+                       "grad": (g * self.objective_grad_scale()).tolist()}
+                if self.c.obj_normalized:
+                    out["terms"] = {t: h[OBJECTIVES[t][1]] for t in self.c.obj_terms}
             out.setdefault("functionals", {})
             for f in functionals:
                 if f not in out["functionals"]:

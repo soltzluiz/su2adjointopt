@@ -1,0 +1,2 @@
+# Pontos da ferragem interna: x y z por linha (espaco, virgula ou ';'), mesma unidade da malha.
+# Linhas com '#' sao comentarios. Todos os pontos tem que estar DENTRO da carenagem no baseline.

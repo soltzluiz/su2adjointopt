@@ -135,3 +135,94 @@ def test_stamp_blocks_mixed_cache(tmp_path):
     c2.work = c.work
     with pytest.raises(SystemExit, match="condition"):
         Pipeline(c2).check_stamp()
+
+
+# ---------------- objetivo combinado, sufixo com varios marcadores, boundaries, PREENCHER -----------------------
+from su2opt.config import adj_suffix, objective_keys   # noqa: E402
+
+CASES = os.path.join(os.path.dirname(__file__), "..", "cases")
+
+
+def test_adj_suffix_and_objective_keys():
+    assert adj_suffix(["DRAG"], 1) == "_cd"
+    assert adj_suffix(["DRAG"], 2) == "_combo"          # SU2 repete o objetivo por marcador -> nObj > 1
+    assert adj_suffix(["DRAG", "BUFFET"], 1) == "_combo"
+    k = objective_keys(["DRAG", "BUFFET"], [2.0, 0.5], ["A", "B"])
+    assert k["OBJECTIVE_FUNCTION"] == "( DRAG, DRAG, BUFFET, BUFFET )"
+    assert k["MARKER_MONITORING"] == "( A, B, A, B )"
+    assert [float(x) for x in k["OBJECTIVE_WEIGHT"].strip("() ").split(",")] == [2.0, 2.0, 0.5, 0.5]
+
+
+def with_objective(tmp_path, block, cond="condition:\n  mode: fixed_alpha\n  alpha: 0\n"):
+    d = copy_case(tmp_path)
+    set_condition(d, cond + block)
+    return d
+
+
+def test_objective_block(tmp_path):
+    d = with_objective(tmp_path, "objective:\n  BUFFET: 1.0\n  DRAG: 2.0\n")
+    c = Case(str(d))
+    assert c.obj_terms == ["DRAG", "BUFFET"] and c.obj_weights == [2.0, 1.0] and c.adj_suffix == "_combo"
+    c.work = str(tmp_path / "work")
+    os.makedirs(c.work)
+    json.dump({"DRAG": 0.02, "BUFFET": -1e-3}, open(os.path.join(c.work, "objective_norm.json"), "w"))
+    p = Pipeline(c)
+    assert np.isclose(p.objective_value({"CD": 0.01, "Buffet": 2e-3}), 2 * 0.5 + 2.0)
+    k = p.objective_run_keys()
+    assert k["OBJECTIVE_FUNCTION"] == "( DRAG, BUFFET )" and np.allclose(
+        [float(x) for x in k["OBJECTIVE_WEIGHT"].strip("() ").split(",")], [0.1, 1.0])   # max 1
+    assert np.isclose(p.objective_grad_scale(), 1000.0)
+    assert "objective" in c.stamp()
+
+
+@pytest.mark.parametrize("block,cond,msg", [
+    ("objective:\n  DRAG: 1\n  BUFFET: 1\n", "condition:\n  mode: fixed_cl\n  target_cl: 0.26\n", "alfa fixo"),
+    ("objective:\n  DRAG: 1\n  LIFT: -1\n", "condition:\n  mode: fixed_alpha\n", "termo de forca"),
+    ("objective:\n  DRAG: 1\n  XYZ: 1\n", "condition:\n  mode: fixed_alpha\n", "XYZ")])
+def test_objective_errors(tmp_path, block, cond, msg):
+    with pytest.raises(SystemExit, match=msg):
+        Case(str(with_objective(tmp_path, block, cond)))
+
+
+def test_objective_buffet_needs_viscous(tmp_path):
+    d = tmp_path / "eu"
+    shutil.copytree(os.path.join(CASES, "oneram6_euler"), d, ignore=shutil.ignore_patterns("work", "logs", "*.su2"))
+    with open(d / "optimizer.yaml", "a") as f:
+        f.write("objective:\n  DRAG: 1\n  BUFFET: 1\n")
+    with pytest.raises(SystemExit, match="viscoso"):
+        Case(str(d))
+
+
+def boundaries_case(tmp_path, bnd):
+    d = copy_case(tmp_path)
+    (d / "m.su2").write_text("NDIME= 3\nNMARK= 3\nMARKER_TAG= FAIR\nMARKER_TAG= LEG\nMARKER_TAG= FAR\n")
+    y = open(d / "design.yaml").read().replace("mesh: mesh_ONERAM6_turb_hexa_43008.su2", "mesh: m.su2")
+    open(d / "design.yaml", "w").write(y + bnd)
+    cfg = "".join(l for l in open(d / "solver.cfg") if not l.startswith(("MARKER_", "DV_MARKER")))
+    open(d / "solver.cfg", "w").write(cfg)
+    return d
+
+
+def test_boundaries_generate_markers(tmp_path):
+    d = boundaries_case(tmp_path, "boundaries:\n  deform: [FAIR]\n  walls: [FAIR, LEG]\n  farfield: [FAR]\n")
+    c = Case(str(d))
+    assert c.markers == ["FAIR"] and c.monitoring == ["FAIR", "LEG"] and c.adj_suffix == "_combo"
+    k = Pipeline(c)._cfg("primal", {})
+    assert k["MARKER_HEATFLUX"] == "( FAIR, 0.0, LEG, 0.0 )" and k["MARKER_FAR"] == "( FAR )"
+    assert k["DV_MARKER"] == "( FAIR )" and "MARKER_SYM" not in k
+
+
+@pytest.mark.parametrize("bnd,msg", [
+    ("boundaries:\n  deform: [FAIR]\n  walls: [FAIR]\n  farfield: [FAR]\n", "sem condicao"),
+    ("boundaries:\n  deform: [FAIRX]\n  walls: [FAIRX, LEG]\n  farfield: [FAR]\n", "nao existem")])
+def test_boundaries_errors(tmp_path, bnd, msg):
+    with pytest.raises(SystemExit, match=msg):
+        Case(str(boundaries_case(tmp_path, bnd)))
+
+
+def test_fill_marker_detected(tmp_path):
+    d = copy_case(tmp_path)
+    with open(d / "solver.cfg", "a") as f:
+        f.write("REYNOLDS_NUMBER= PREENCHER\n% PREENCHER em comentario nao conta\n")
+    with pytest.raises(SystemExit, match=r"solver.cfg:\d+: REYNOLDS_NUMBER= PREENCHER"):
+        Case(str(d))

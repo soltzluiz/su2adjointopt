@@ -1,0 +1,14 @@
+# Otimizador, objetivo e criterios para aceitar um design.
+# EULER: so arrasto (o sensor de descolamento exige solver viscoso). Ver aviso no solver.cfg.
+objective:                    # J = CD / |CD(baseline)|
+  DRAG: 1.0
+method: SLSQP
+maxiter: 3                    # caso de teste da cadeia (FFD, deformacao, ferragem, gradiente): poucas iteracoes
+ftol: 1e-06
+fail_penalty: 1.0             # design que falha no SU2: J = J0 * (1 + fail_penalty) -> o SLSQP recua
+acceptance:
+  residual_margin: 1.5        # 1a coluna rms <= CONV_RESIDUAL_MINVAL + margem (ou parou pelo criterio)
+  residual_other_max: -4
+condition:
+  mode: fixed_alpha
+  alpha: 0.0

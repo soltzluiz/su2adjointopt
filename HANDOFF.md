@@ -109,3 +109,30 @@ Proximo: reestruturacao (plano em /root/.claude/plans/me-ajude-a-montar-buzzing-
 30. Alfa fixo validado (oneram6_rans_alpha, alfa 3.1518): baseline CD 0.0163579, CL 0.26001 (coerente com C_L fixo).
     grad CL x DF h=1e-3 (DV15): central 0.41%, frente 0.66%, tras 0.15%. grad CD: tras 0.41%, frente 83%:
     degrau de +3.4e-5 no CD no lado + (mesma ordem do achado 15) -> adjunto ok, CD nao suave nesta malha.
+
+## Carenagem de trem de pouso (casos-modelo carenagem_euler / carenagem_rans)
+31. BUG corrigido (latente): 1 objetivo com n>1 marcadores em MARKER_MONITORING -> o SU2 repete o objetivo por marcador
+    (CConfig.cpp ~4057), nObj>1 e o adjunto sai com sufixo _combo, nao _cd. config.adj_suffix trata (objetivo e
+    Pipeline.functional sem C_L fixo). Os casos M6 tinham 1 marcador monitorado (Euler: 3 -> usava DRAG de 1 entrada).
+32. optimizer.yaml/objective {F: peso}: J = sum w F/|F0| (F0 do baseline em work/objective_norm.json), um adjunto com
+    OBJECTIVE_FUNCTION=(forca x n, outros x n) e pesos w/|F0|. Forca primeiro (achado 26); max 1 termo de forca;
+    so alfa fixo; BUFFET so viscoso. stamp inclui o bloco quando existe (caches antigos seguem validos).
+33. design.yaml/boundaries {deform, walls, farfield, symmetry} -> MARKER_* (EULER ou HEATFLUX 0.0), MONITORING, PLOTTING,
+    DV_MARKER. Valida contra os MARKER_TAG da malha (nome errado / marcador sem grupo = erro).
+34. Valor PREENCHER em yaml/cfg do caso -> erro listando arquivo:linha. dv.scale: auto = 1% da menor aresta da caixa.
+35. Restricao clearance (constraints/clearance.py): s_k = sinal * KS_min_t |P_k - c_t| (ponto mais proximo exato,
+    Ericson), grad pelo teorema do envelope dd/dA_i = -lambda_i (P-c)/d. Sinal por pseudonormal (face/aresta/vertice);
+    orientacao consistente por BFS; lado "dentro" fixado no baseline (pontos dos dois lados -> erro). Poda exata por
+    R = bound*scale*sum|dir| (particao da unidade): pontos com s0 > folga + R descartados, candidatos d_t0 <= d_k0 + 2R.
+    GeometricSet ganhou modo absoluto g = (q - bound)/scale com Jacobiana esparsa (jac_X). Testes: cubo (face, aresta,
+    vertice x DF), poda, orientacao, ponto fora. M6 real (76 pontos, 75 ao alcance): Jacobiana x DF 1e-8, 0.03 s.
+36. check: convencao i/j/k de asa so exigida com thickness/le_radius ligadas.
+37. Adjunto do objetivo combinado com pesos w/|F0| (1/B0 ~ 800) parou em rms[A_Rho] -6.17 e foi REJEITADO: o residuo do
+    adjunto escala com os pesos (+2.9 ordens), o criterio de convergencia e absoluto. Correcao: SU2 recebe pesos/max|peso|
+    (max 1) e o gradiente volta x max|peso| (Pipeline._obj_weights). Depois: convergiu a -9.0 em 5746 it.
+38. Validacao (casos _val_*, fora do git):
+    - carenagem_euler preenchido com a malha M6 Euler (3 paredes -> sufixo _combo, objetivo DRAG normalizado, M0.2 a0):
+      setup/check ok, SU2_DEF x ffd.py 7e-11; grad x DF central DV75 0.06%, DV72 0.12%. CD0 = 2.3e-4 (d'Alembert:
+      o CD Euler a M0.2 e dissipacao numerica).
+    - oneram6_rans_alpha + objective {DRAG:1, BUFFET:1}: DV63 frente 0.86% (tras 17%), DV47 tras 0.98% (frente 28%).
+      O lado ruim e sempre o degrau de ~3.4e-5 no CD (achados 15/30); o Buffet concorda nos dois lados (2.6%).

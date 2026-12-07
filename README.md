@@ -36,7 +36,8 @@ cases/<caso>/
 |---|---|---|
 | física, numérica ou convergência do escoamento | `solver.cfg` (cfg normal do SU2) | `clean` |
 | algo só no adjunto, por exemplo CFL ou multigrid | `solver_adjoint.cfg` (só as chaves que diferem) | `clean` |
-| o objetivo (DRAG, LIFT, …) | `OBJECTIVE_FUNCTION` no `solver.cfg` | `clean` |
+| o objetivo (DRAG, LIFT, …) | `OBJECTIVE_FUNCTION` no `solver.cfg`, ou `optimizer.yaml` / `objective` (combinado, normalizado) | `clean` |
+| nomes dos contornos da malha | `design.yaml` / `boundaries` (gera os `MARKER_*` do SU2) | `clean`, `setup` |
 | C_L fixo ↔ alfa fixo, C_L alvo, alfa | `optimizer.yaml` / `condition` (`mode: fixed_cl` ou `fixed_alpha`) | `clean` |
 | a malha ou a caixa FFD | `design.yaml` (`mesh`, `ffd`) | `clean`, `setup`, `check` |
 | as variáveis de projeto (direções, camadas fixas, passo) | `design.yaml` (`dv`) | `clean` |
@@ -46,6 +47,25 @@ cases/<caso>/
 | quando uma rodada do SU2 é aceita | `optimizer.yaml` / `acceptance` | nada |
 
 `clean` é necessário porque o cache (`work/dsn_<hash>/`) usa como chave só o vetor de DVs. O `work/stamp.json` guarda os `solver*.cfg`, a malha, a caixa, os DVs e a condição de voo que geraram o cache. Se algo disso mudou, o framework para e pede `clean`, ou que `work:` no `design.yaml` aponte para outra pasta (assim dá para manter, por exemplo, uma pasta para C_L fixo e outra para alfa fixo).
+
+### Objetivo combinado (`optimizer.yaml` / `objective`)
+```yaml
+objective: {DRAG: 1.0, BUFFET: 1.0}     # J = sum peso_i F_i / |F_i(baseline)|
+```
+- Um adjunto só por design (`OBJECTIVE_FUNCTION=(DRAG×n, BUFFET×n)`, sufixo `_combo`). Os valores do baseline ficam em `work/objective_norm.json`.
+- No máximo um termo de força (DRAG, LIFT, MOMENT_…): o SU2 só soma forças na 1ª ocorrência de um marcador repetido em `MARKER_MONITORING`.
+- Só a alfa fixo (a C_L fixo o SU2 não corrige o BUFFET). BUFFET só com solver viscoso.
+- Sem o bloco: vale `OBJECTIVE_FUNCTION` do `solver.cfg`, com J = coluna do history (como nos casos M6).
+
+### Contornos (`design.yaml` / `boundaries`, opcional)
+```yaml
+boundaries:
+  deform:   [CARENAGEM]          # superfície que o FFD move (DV_MARKER)
+  walls:    [CARENAGEM, PERNA]   # todas as paredes: Euler -> MARKER_EULER, viscoso -> MARKER_HEATFLUX 0.0; monitoradas
+  farfield: [FARFIELD]
+  symmetry: []
+```
+Todo marcador da malha tem que estar em um grupo; nome errado → erro com a lista de marcadores da malha. Os casos M6 continuam com os marcadores no `solver.cfg`.
 
 ### Condição de voo (`optimizer.yaml` / `condition`)
 - `mode: fixed_cl` (+ `target_cl`): o SU2 ajusta alfa para manter o C_L. O objetivo e as restrições aerodinâmicas são derivados a C_L constante.
@@ -60,15 +80,35 @@ cases/<caso>/
 | `le_radius` | raio do bordo de ataque ≥ `min_frac` × baseline | `stations`, `min_frac`, `k_le` | ~0 |
 | `volume` | volume interno ≥ `min_frac` × baseline | `min_frac` | ~0 |
 | `buffet` | descolamento: sensor de Kenway–Martins do SU2 | `max` ou `max_rel` | +2 primais curtos, +1 adjunto, +1 DOT por design |
+| `clearance` | ferragem interna: distância com sinal pele–pontos XYZ ≥ `clearance` | `points` (arquivos x y z), `clearance`, `rho` | ~0 (Python) |
 | `aero` | qualquer funcional do SU2 (`functional: LIFT`, `MOMENT_Y`…) | `max`, `min`, `max_rel` ou `min_rel` | +1 adjunto, +1 DOT (+2 primais curtos com C_L fixo) |
 
 - `stations` e `xc` são frações **paramétricas** da caixa: ≈ y/b e x/c numa caixa alinhada à asa.
 - `max_rel: 1.0` significa "não piorar em relação ao baseline".
+- `clearance`: uma restrição por ponto da ferragem que a pele consegue alcançar (pontos mais longe que o deslocamento máximo do FFD são descartados — exato, pela partição da unidade de Bernstein). Distância = mínimo suave (KS, `rho`) das distâncias exatas aos triângulos; gradiente exato. A restrição só vale **nos pontos**: amostre a ferragem com espaçamento fino ou use folga > 0. Todos os pontos têm que estar do mesmo lado da pele no baseline.
 - O sensor `buffet` mede a fração da área de referência em que o atrito aponta contra o escoamento livre (Heaviside suave, `BUFFET_K`, `BUFFET_LAMBDA`). Só funciona com solver viscoso.
 - **C_L fixo:** o SU2 só corrige para C_L constante o gradiente do CD e dos momentos. Para qualquer outro funcional F, o framework faz a correção:
   - calcula dF/dCL por diferença central em α (`optimizer.yaml` / `fixed_cl.dalpha`);
   - roda o adjunto de `F − (dF/dCL)·CL`.
   - O `grad` mostra o `Sens_AoA` desse adjunto, que deve ser ≈ 0.
+
+## Carenagem de trem de pouso (`cases/carenagem_euler`, `cases/carenagem_rans`)
+M0.2, alfa 0. Euler: objetivo DRAG; RANS: `objective {DRAG: 1, BUFFET: 1}` (arrasto + área descolada). Ambos com a restrição `clearance` da ferragem.
+
+O que preencher (o framework lista o que falta enquanto houver `PREENCHER`):
+1. a malha em `malha.su2` (ou troque `mesh` no `design.yaml`);
+2. `design.yaml` / `boundaries`: nomes dos marcadores da malha;
+3. `design.yaml` / `ffd/definition`: os 8 vértices da caixa (ordem explicada no arquivo);
+4. `ferragem.xyz`: pontos da ferragem, x y z por linha, mesma unidade da malha;
+5. RANS: `REYNOLDS_NUMBER` e `REYNOLDS_LENGTH` no `solver.cfg`.
+
+Depois: `setup` → `check` → `grad` → `opt`.
+- **Euler é só teste da cadeia.** Em escoamento invíscido subsônico o arrasto de pressão de um corpo fechado é ≈ 0 (d'Alembert). O CD do Euler é dissipação numérica.
+- `dv.scale: auto` = 1% da menor aresta da caixa (independe de a malha estar em m ou mm). `bound: 2` → cada ponto de controle anda até 2% dessa aresta.
+- Junção com perna/fuselagem: `fix: auto` fixa a camada da face da caixa que toca a superfície (C0). Para C1, fixe 2 camadas. Outra parede que atravesse a caixa não se move.
+- RANS: esteira descolada atrás de corpo rombudo pode não ser estacionária; se o baseline não convergir, o adjunto não vale.
+- O sensor BUFFET conta ~0.5 onde o atrito é perpendicular ao escoamento (laterais); `BUFFET_LAMBDA` ~0.1 e `BUFFET_K` maior o restringem a escoamento reverso.
+- O `cp` (seções de asa) não se aplica; a superfície do SU2 sai em `work/dsn_*/direct/surface_flow.*`.
 
 ## Código (`su2opt/`, um papel por módulo)
 
@@ -79,6 +119,7 @@ cases/<caso>/
 | `ffd.py` | malha `.su2`, FFD de Bernstein em Python (o mesmo deslocamento do SU2_DEF na superfície) |
 | `pipeline.py` | etapas 1–5, funcionais extras, cache por design, rejeição de design que falha |
 | `constraints/geometric.py` | espessura, raio do bordo de ataque, volume e modo reverso |
+| `constraints/clearance.py` | ferragem interna: distância com sinal pele–pontos, KS, poda exata |
 | `constraints/aero.py` | limites em funcionais do SU2 |
 | `constraints/__init__.py` | lê `constraints.yaml` → g(dv) ≥ 0 e Jacobiana |
 | `optimizer.py` | SLSQP (x = dv/scale, J/J0) |

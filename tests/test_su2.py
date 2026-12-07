@@ -53,7 +53,7 @@ def test_evaluate_rejects_failed_design(tmp_path, monkeypatch):
     o = Pipeline.__new__(Pipeline)
     o._stamped = True
     o.c = type("C", (), {"work": str(tmp_path), "fail_penalty": 1.0, "obj_col": "CD", "mesh_ffd": "m.su2",
-                         "adj_suffix": "_cd", "history": "history.csv"})()
+                         "adj_suffix": "_cd", "history": "history.csv", "obj_normalized": False})()
     calls = []
 
     def primal(d, mesh, keys=None):

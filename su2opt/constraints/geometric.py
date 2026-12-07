@@ -8,6 +8,7 @@ Cada restricao implementa:
     forward(X)            -> q (m,), estado        (grandezas fisicas: espessura, raio, volume)
     reverse(estado, qbar) -> X_bar (n_nos, 3)      (adjunto de q: X_bar = (dq/dX)^T qbar)
 e o conjunto (GeometricSet) faz g = q/q0 - frac >= 0 e dv_bar = sum_c (B^T X_bar) * D.
+Restricoes em valor absoluto (ex.: folga da ferragem, clearance.py) usam g = (q - bound)/scale.
 
 Para criar uma restricao nova: uma classe com names, forward, reverse e frac; registrar em constraints/__init__.py.
 """
@@ -192,14 +193,19 @@ class Volume:
 
 
 # --------------------------------------------------------------------------------------------------------------
-# conjunto: g = q/q0 - frac >= 0 e Jacobiana (1 forward + 1 reverso por linha)
+# conjunto: g >= 0 e Jacobiana
+#   relativo (espessura, raio, volume):  g = q/q0 - frac          (1 forward + 1 reverso por linha)
+#   absoluto (it.absolute, ex. clearance): g = (q - bound)/scale   (Jacobiana esparsa dq/dX direto: it.jac_X)
 # --------------------------------------------------------------------------------------------------------------
 class GeometricSet:
     def __init__(self, surf, items):
         self.surf, self.items = surf, items
         self.names = [n for it in items for n in it.names]
-        self.frac = np.concatenate([it.frac for it in items]) if items else np.zeros(0)
         self.q0 = self.quantities(np.zeros(surf.B.shape[1]))[0]
+        i0 = 0
+        for it in items:
+            it._q0 = self.q0[i0:i0 + len(it.names)]
+            i0 += len(it.names)
 
     def quantities(self, dv):
         X = self.surf.X(dv)
@@ -208,17 +214,38 @@ class GeometricSet:
         return q, [o[1] for o in out]
 
     def reverse(self, states, qbar):
-        """qbar (k, m) -> dv_bar (k, n_dv). qbar = I da a Jacobiana inteira."""
+        """qbar (k, m) -> dv_bar (k, n_dv), so itens relativos. qbar = I da a Jacobiana inteira."""
         res = np.empty((qbar.shape[0], self.surf.B.shape[1]))
         for r, qb in enumerate(qbar):
             Xb, i0 = np.zeros_like(self.surf.X0), 0
             for it, st in zip(self.items, states):
                 m = len(it.names)
-                Xb += it.reverse(st, qb[i0:i0 + m])
+                if not getattr(it, "absolute", False):
+                    Xb += it.reverse(st, qb[i0:i0 + m])
                 i0 += m
             res[r] = self.surf.to_dv(Xb)
         return res
 
+    def _jac_abs(self, it, st):
+        """sum_c (dq/dX_c @ B) * D[:, c] / scale."""
+        B, D = self.surf.B, self.surf.D
+        J = sum(np.asarray(G @ B) * D[:, c] for c, G in enumerate(it.jac_X(st)))
+        return J / it.scale[:, None]
+
     def constraints_and_jac(self, dv):
         q, st = self.quantities(dv)
-        return q / self.q0 - self.frac, self.reverse(st, np.diag(1.0 / self.q0))
+        g, J, i0 = [], [], 0
+        for it, s in zip(self.items, st):
+            m = len(it.names)
+            qi = q[i0:i0 + m]
+            if getattr(it, "absolute", False):
+                g.append((qi - it.bound) / it.scale)
+                J.append(self._jac_abs(it, s))
+            else:
+                g.append(qi / it._q0 - it.frac)
+                qbar = np.zeros((m, len(q)))
+                qbar[:, i0:i0 + m] = np.diag(1.0 / it._q0)
+                J.append(self.reverse(st, qbar))
+            i0 += m
+        n = self.surf.B.shape[1]
+        return (np.concatenate(g) if g else np.zeros(0)), (np.vstack(J) if J else np.zeros((0, n)))

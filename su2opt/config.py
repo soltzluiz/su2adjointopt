@@ -9,6 +9,7 @@
 
 O resto e detectado do solver.cfg: paredes, simetria, objetivo e sufixo do adjunto, nomes de arquivos, C_L fixo.
 Chave desconhecida num yaml -> erro com a lista de chaves validas (erro de digitacao nao passa calado).
+Valor PREENCHER em qualquer arquivo do caso -> erro listando o que falta preencher (casos-modelo).
 """
 import os
 
@@ -27,6 +28,26 @@ OBJECTIVES = {
 }
 COMBO_SUFFIX = "_combo"                    # sufixo do SU2 quando OBJECTIVE_FUNCTION tem mais de um termo
 VISCOUS = ("NAVIER_STOKES", "RANS", "INC_NAVIER_STOKES", "INC_RANS")
+# funcionais de forca: o SU2 so os soma na 1a ocorrencia de um marcador repetido em MARKER_MONITORING
+FORCE_OBJ = ("DRAG", "LIFT", "SIDEFORCE", "EFFICIENCY", "MOMENT_X", "MOMENT_Y", "MOMENT_Z", "FORCE_X", "FORCE_Y",
+             "FORCE_Z")
+FILL = "PREENCHER"   # marcador de campo obrigatorio nos casos-modelo
+
+
+def adj_suffix(terms, n_markers):
+    """Sufixo do arquivo adjunto que o SU2 vai gravar. Com 1 objetivo e n>1 marcadores monitorados o SU2 repete o
+    objetivo por marcador (CConfig, 'one objective and more than one marker') -> nObj>1 -> '_combo'."""
+    return OBJECTIVES[terms[0]][0] if len(terms) * n_markers == 1 else COMBO_SUFFIX
+
+
+def objective_keys(terms, weights, monitoring):
+    """OBJECTIVE_FUNCTION/OBJECTIVE_WEIGHT/MARKER_MONITORING de um objetivo combinado sum w_i F_i, F_i somado sobre
+    todos os marcadores monitorados. Termo de FORCA PRIMEIRO: num marcador repetido o SU2 so soma as forcas na
+    1a ocorrencia (FindMonitoringIndex); BUFFET entra em todas (CNSSolver::Buffet_Monitoring)."""
+    n = len(monitoring)
+    return {"OBJECTIVE_FUNCTION": "( " + ", ".join(t for t in terms for _ in range(n)) + " )",
+            "OBJECTIVE_WEIGHT": "( " + ", ".join(f"{w:.12e}" for w in weights for _ in range(n)) + " )",
+            "MARKER_MONITORING": "( " + ", ".join(list(monitoring) * len(terms)) + " )"}
 
 
 def _load_yaml(path, allowed, required=()):
@@ -54,20 +75,43 @@ class Case:
         for f in ("design.yaml", "solver.cfg", "constraints.yaml", "optimizer.yaml"):
             if not os.path.exists(p(f)):
                 raise SystemExit(f"{self.dir}: falta {f} (ver README, secao 'Estrutura de um caso')")
+        self._check_filled()
         self._design(p)
         self._solver(p)
         self._constraints(p)
         self._optimizer(p)
 
+    def _check_filled(self):
+        """Casos-modelo trazem PREENCHER nos campos que dependem da geometria do usuario: recusa rodar com eles."""
+        miss = []
+        for f in sorted(os.listdir(self.dir)):
+            if f.endswith((".yaml", ".cfg")):
+                for i, line in enumerate(open(os.path.join(self.dir, f)), 1):
+                    code = line.split("#")[0] if f.endswith(".yaml") else line.split("%")[0]
+                    if FILL in code:
+                        miss.append(f"  {f}:{i}: {line.strip()}")
+        if miss:
+            raise SystemExit(f"{self.dir}: preencha os campos marcados {FILL}:\n" + "\n".join(miss))
+
     # ---------------- design.yaml ----------------------------------------------------------------------------
     def _design(self, p):
-        y = _load_yaml(p("design.yaml"), ("name", "mesh", "nproc", "work", "markers", "ffd", "dv"), ("mesh", "ffd"))
+        y = _load_yaml(p("design.yaml"), ("name", "mesh", "nproc", "work", "markers", "boundaries", "ffd", "dv"),
+                       ("mesh", "ffd"))
         self.name = y.get("name", os.path.basename(self.dir))
         self.mesh = p(y["mesh"])
         self.nproc = int(os.environ.get("SU2_NP", y.get("nproc", 4)))   # SU2_NP no ambiente tem prioridade
         self.work = p(y.get("work", "work"))
         self.mesh_ffd = os.path.join(self.work, "setup", "mesh_ffd.su2")
         self.markers_yaml = y.get("markers")
+        self.boundaries = _check_keys(y.get("boundaries"), ("deform", "walls", "farfield", "symmetry"),
+                                      "design.yaml/boundaries")
+        if self.boundaries:
+            if self.markers_yaml:
+                raise SystemExit("design.yaml: use 'markers' OU 'boundaries/deform', nao os dois")
+            for k in ("deform", "walls", "farfield"):
+                if not self.boundaries.get(k):
+                    raise SystemExit(f"design.yaml/boundaries: '{k}' vazio")
+            self.markers_yaml = list(self.boundaries["deform"])
 
         f = _check_keys(y["ffd"], ("from_mesh", "tag", "degree", "definition"), "design.yaml/ffd")
         self.ffd_from_mesh = bool(f.get("from_mesh", False))
@@ -80,8 +124,23 @@ class Case:
         d = _check_keys(y.get("dv"), ("directions", "fix", "scale", "bound"), "design.yaml/dv")
         self.dv_directions = [tuple(map(float, v)) for v in d.get("directions", [[0, 0, 1]])]
         self.dv_fix = d.get("fix", "auto")
-        self.dv_scale = float(d.get("scale", 0.01))       # x do otimizador = dv / scale
+        self.dv_scale = self._auto_scale() if d.get("scale") == "auto" else float(d.get("scale", 0.01))  # x = dv/scale
         self.dv_bound = float(d.get("bound", 1.0))        # |x| <= bound
+
+    def _auto_scale(self):
+        """scale: auto = 1% da menor aresta da caixa FFD (independe da unidade da malha)."""
+        if self.ffd_definition is None:
+            raise SystemExit("design.yaml/dv/scale: auto precisa de ffd/definition (com from_mesh, informe um numero)")
+        C = [list(map(float, self.ffd_definition[3 * i:3 * i + 3])) for i in range(8)]
+        edge = lambda a, b: sum((C[a][q] - C[b][q]) ** 2 for q in range(3)) ** 0.5
+        return 0.01 * min(edge(1, 0), edge(3, 0), edge(4, 0))
+
+    def mesh_markers(self):
+        """Marcadores (MARKER_TAG) da malha original, sem carregar a malha."""
+        if not os.path.exists(self.mesh):
+            raise SystemExit(f"malha {self.mesh} nao encontrada (design.yaml/mesh)")
+        with open(self.mesh) as f:
+            return [ln.split("=", 1)[1].strip() for ln in f if ln.lstrip().startswith("MARKER_TAG")]
 
     # ---------------- solver.cfg (+ solver_<etapa>.cfg) ------------------------------------------------------
     def _solver(self, p):
@@ -90,6 +149,8 @@ class Case:
         self.stage_cfg = {s: read_cfg(p(f"solver_{s}.cfg")) if os.path.exists(p(f"solver_{s}.cfg")) else {}
                           for s in STAGES}
         cfg = self.cfg
+        self.boundary_keys = self._boundary_keys() if self.boundaries else {}
+        cfg.update(self.boundary_keys)
 
         # paredes: design.yaml/markers, senao DV_MARKER, senao as paredes declaradas no cfg
         wall = list(self.markers_yaml or names(cfg.get("DV_MARKER", "")))
@@ -105,8 +166,10 @@ class Case:
         obj = cfg.get("OBJECTIVE_FUNCTION", "DRAG").strip("() ").split(",")[0].strip()
         if obj not in OBJECTIVES:
             raise SystemExit(f"OBJECTIVE_FUNCTION={obj} nao suportado (use um de {list(OBJECTIVES)})")
-        self.objective = obj
-        self.adj_suffix, self.obj_col = OBJECTIVES[obj]
+        self.objective = obj                       # pode ser trocado por optimizer.yaml/objective (_objective)
+        self.obj_terms, self.obj_weights, self.obj_normalized = [obj], [1.0], False
+        self.obj_col = OBJECTIVES[obj][1]
+        self.adj_suffix = adj_suffix(self.obj_terms, len(self.monitoring))
         self.solver = cfg.get("SOLVER", "EULER").upper()
         self.viscous = self.solver in VISCOUS
         self.fixed_cl = cfg.get("FIXED_CL_MODE", "NO").upper() == "YES"
@@ -117,6 +180,30 @@ class Case:
         self.restart_adj_base = cfg.get("RESTART_ADJ_FILENAME", "restart_adj")
         self.solution_adj_base = cfg.get("SOLUTION_ADJ_FILENAME", "solution_adj")
         self.history = cfg.get("CONV_FILENAME", "history") + ".csv"
+
+    def _boundary_keys(self):
+        """design.yaml/boundaries -> MARKER_* do SU2 (um so lugar para os nomes dos contornos)."""
+        b = self.boundaries
+        names_mesh = self.mesh_markers()
+        listed = [m for k in ("deform", "walls", "farfield", "symmetry") for m in (b.get(k) or [])]
+        bad = [m for m in listed if m not in names_mesh]
+        if bad:
+            raise SystemExit(f"design.yaml/boundaries: {bad} nao existem na malha; marcadores da malha: {names_mesh}")
+        left = [m for m in names_mesh if m not in listed]
+        if left:
+            raise SystemExit(f"design.yaml/boundaries: marcadores da malha sem condicao de contorno: {left}")
+        if not set(b["deform"]) <= set(b["walls"]):
+            raise SystemExit("design.yaml/boundaries: 'deform' tem que estar contido em 'walls'")
+        solver = self.cfg.get("SOLVER", "EULER").upper()
+        lst = lambda v: "( " + ", ".join(v) + " )"
+        k = {"MARKER_FAR": lst(b["farfield"]), "MARKER_MONITORING": lst(b["walls"]), "MARKER_PLOTTING": lst(b["walls"])}
+        if b.get("symmetry"):
+            k["MARKER_SYM"] = lst(b["symmetry"])
+        if solver in VISCOUS:
+            k["MARKER_HEATFLUX"] = lst([f"{w}, 0.0" for w in b["walls"]])
+        else:
+            k["MARKER_EULER"] = lst(b["walls"])
+        return k
 
     # ---------------- constraints.yaml ----------------------------------------------------------------------
     def _constraints(self, p):
@@ -130,7 +217,7 @@ class Case:
     # ---------------- optimizer.yaml ------------------------------------------------------------------------
     def _optimizer(self, p):
         y = _load_yaml(p("optimizer.yaml"), ("method", "maxiter", "ftol", "fail_penalty", "acceptance", "fixed_cl",
-                                             "condition"))
+                                             "condition", "objective"))
         self.method = y.get("method", "SLSQP")
         if self.method != "SLSQP":
             raise SystemExit("optimizer.yaml: so 'SLSQP' e suportado")
@@ -143,6 +230,32 @@ class Case:
         f = _check_keys(y.get("fixed_cl"), ("dalpha",), "optimizer.yaml/fixed_cl")
         self.fixed_cl_dalpha = float(f.get("dalpha", 0.05))  # graus; derivada a C_L fixo de funcionais aero
         self._condition(y.get("condition"))
+        if y.get("objective"):
+            self._objective(y["objective"])
+
+    def _objective(self, obj):
+        """optimizer.yaml/objective {FUNCIONAL: peso}: J = sum peso_i F_i / |F_i(baseline)| (um adjunto so)."""
+        if not isinstance(obj, dict):
+            raise SystemExit("optimizer.yaml/objective: use {FUNCIONAL: peso, ...}, ex.: {DRAG: 1.0, BUFFET: 1.0}")
+        terms = [str(t).upper() for t in obj]
+        bad = [t for t in terms if t not in OBJECTIVES]
+        if bad:
+            raise SystemExit(f"optimizer.yaml/objective: {bad} desconhecido(s); validos: {list(OBJECTIVES)}")
+        forces = [t for t in terms if t in FORCE_OBJ]
+        if len(forces) > 1:
+            raise SystemExit(f"optimizer.yaml/objective: no maximo um termo de forca ({forces}): o SU2 zera as forcas "
+                             "na 2a ocorrencia de um marcador em MARKER_MONITORING")
+        if "BUFFET" in terms and not self.viscous:
+            raise SystemExit("optimizer.yaml/objective: BUFFET (descolamento) exige solver viscoso (NAVIER_STOKES/RANS)")
+        if self.fixed_cl and len(terms) > 1:
+            raise SystemExit("optimizer.yaml/objective combinado so a alfa fixo (condition/mode: fixed_alpha): "
+                             "a C_L fixo o SU2 nao corrige os termos que nao sao CD/momento")
+        order = forces + [t for t in terms if t not in FORCE_OBJ]          # forca primeiro
+        w = {str(t).upper(): float(v) for t, v in obj.items()}
+        self.obj_terms, self.obj_weights, self.obj_normalized = order, [w[t] for t in order], True
+        self.objective = "+".join(order)
+        self.obj_col = None                     # J calculado das colunas do history (pipeline.objective_value)
+        self.adj_suffix = adj_suffix(order, len(self.monitoring))
 
     def _condition(self, cond):
         """Condicao de voo da otimizacao: C_L fixo (alfa ajustado pelo SU2) ou alfa fixo.
@@ -173,9 +286,14 @@ class Case:
         """O que define os resultados do SU2 guardados em work/ (o cache usa so o vetor dv como chave)."""
         txt = {f: open(os.path.join(self.dir, f)).read() for f in sorted(os.listdir(self.dir))
                if f == "solver.cfg" or (f.startswith("solver_") and f.endswith(".cfg"))}
-        return {"solver": txt, "mesh": os.path.basename(self.mesh), "condition": self.condition_keys,
-                "ffd": [self.ffd_from_mesh, self.ffd_tag, list(self.ffd_degree), self.ffd_definition],
-                "dv": [self.dv_directions, self.dv_fix]}
+        st = {"solver": txt, "mesh": os.path.basename(self.mesh), "condition": self.condition_keys,
+              "ffd": [self.ffd_from_mesh, self.ffd_tag, list(self.ffd_degree), self.ffd_definition],
+              "dv": [self.dv_directions, self.dv_fix]}
+        if self.obj_normalized:     # so quando existe (caches antigos continuam validos)
+            st["objective"] = [self.obj_terms, self.obj_weights]
+        if self.boundaries:
+            st["boundaries"] = self.boundaries
+        return st
 
     def adj_files(self, suffix):
         """(restart_adj, solution_adj) com o sufixo do objetivo do adjunto."""

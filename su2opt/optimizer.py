@@ -46,7 +46,9 @@ def summary(case, pipe, cons, dv):
     """Design final x baseline, restricoes ativas, designs rejeitados."""
     fun = cons.functionals
     r0, r = pipe.evaluate(np.zeros(len(dv)), fun), pipe.evaluate(dv, fun)
-    print(f"{case.obj_col}: {r0['J']:.7f} -> {r['J']:.7f} ({r['J'] / r0['J'] - 1:+.2%})   design {pipe.design_dir(dv)[0]}")
+    print(f"{case.obj_col or case.objective}: {r0['J']:.7f} -> {r['J']:.7f} ({r['J'] / r0['J'] - 1:+.2%})   design {pipe.design_dir(dv)[0]}")
+    for t, v in r.get("terms", {}).items():
+        print(f"  termo {t}: {r0['terms'][t]:.6e} -> {v:.6e} ({v / r0['terms'][t] - 1:+.2%})")
     for f in fun:
         print(f"{f}: {r0['functionals'][f]['value']:.4e} -> {r['functionals'][f]['value']:.4e}")
     g = cons.evaluate(dv, r)[0]

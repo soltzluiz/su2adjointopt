@@ -3,3 +3,4 @@ cases/*/logs/work_v1/
 __pycache__/
 .pytest_cache/
 *.pyc
+cases/_val*/
