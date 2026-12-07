@@ -1,5 +1,7 @@
 """su2opt - otimizacao de forma FFD + adjunto discreto do SU2, uma chamada de executavel por etapa.
 
+    python run.py env                             diagnostico da instalacao (SU2, MPI, Python), sem caso
+
     python run.py <caso> setup                    1. cria a caixa FFD na malha (SU2_DEF FFD_SETTING), uma vez
     python run.py <caso> check                    pre-voo: deteccao, eixos da caixa, restricoes, SU2_DEF x ffd.py
     python run.py <caso> eval                     etapas 2-5 no baseline (+ funcionais das restricoes)
@@ -18,7 +20,7 @@ import sys
 
 import numpy as np
 
-from su2opt import checks, optimizer, post
+from su2opt import checks, env_check, optimizer, post
 from su2opt.config import Case
 from su2opt.constraints import ConstraintSet
 from su2opt.pipeline import Pipeline
@@ -34,6 +36,8 @@ def best_design(case):
 
 
 def main(argv):
+    if argv[:1] == ["env"]:
+        sys.exit(0 if env_check.check() else 1)
     if len(argv) < 2:
         sys.exit(__doc__)
     case = Case(argv[0])

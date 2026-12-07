@@ -22,7 +22,7 @@ import numpy as np
 from . import ffd, su2
 from .config import COMBO_SUFFIX, OBJECTIVES, adj_suffix, objective_keys
 
-# Chaves que o framework impoe, com o motivo (HANDOFF, achados 1 e 6):
+# Chaves que o framework impoe, com o motivo (README, achados 1 e 6):
 #   FFD_CONTINUITY: 2ND_DERIVATIVE congela as 3 primeiras camadas sem aviso -> DVs mortos
 #   SENS_REMOVE_SHARP: no adjunto discreto usa eps = coef * 1 m e zera a sensibilidade da asa
 FORCED = {"FFD_CONTINUITY": "NO_DERIVATIVE", "SENS_REMOVE_SHARP": "NO"}
@@ -109,7 +109,7 @@ class Pipeline:
 
     def _link_primal(self, primal_dir, d, copy=False):
         """Solucao do primal como entrada de outra rodada. flow.meta tem nome fixo no SU2 e leva o AoA do C_L fixo
-        e dCD/dCL: sem ele o adjunto usa o AoA do cfg (gradiente errado, HANDOFF 7).
+        e dCD/dCL: sem ele o adjunto usa o AoA do cfg (gradiente errado, README, achado 7).
         copy=True para um PRIMAL de restart: ele regrava restart e flow.meta com o mesmo nome, e por um link
         sobrescreveria os arquivos do primal original."""
         os.makedirs(d, exist_ok=True)
@@ -131,7 +131,7 @@ class Pipeline:
             shutil.copy(self.c.mesh, self.c.mesh_ffd)
         else:
             base = os.path.join(d, "mesh_base.su2")
-            ffd.strip_ffd(self.c.mesh, base)   # malha pode trazer bloco FFD antigo/parcial (HANDOFF 10)
+            ffd.strip_ffd(self.c.mesh, base)   # malha pode trazer bloco FFD antigo/parcial (README, achado 10)
             self._step("setup", d, "SU2_DEF",
                        {"MESH_FILENAME": base, "MESH_OUT_FILENAME": "mesh_ffd.su2", "DV_KIND": "FFD_SETTING",
                         "DV_PARAM": "( 1.0 )", "DV_VALUE": "0.0"}, ["mesh_ffd.su2"], nproc=1)
@@ -188,7 +188,7 @@ class Pipeline:
     def _obj_weights(self):
         """Pesos de J (w_i/|F_i0|) e o fator s = max|peso|. O SU2 recebe pesos/s (max 1): o residuo do adjunto escala
         com os pesos (1/B0 ~ 1e3 somaria 3 ordens e o criterio absoluto de convergencia rejeitaria um adjunto
-        convergido, HANDOFF 37). O gradiente do SU2 volta multiplicado por s."""
+        convergido, README, achado 37). O gradiente do SU2 volta multiplicado por s."""
         F0 = self.obj_norm()
         w = [wi / abs(F0[t]) for t, wi in zip(self.c.obj_terms, self.c.obj_weights)]
         return w, max(abs(x) for x in w)

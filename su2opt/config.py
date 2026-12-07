@@ -284,7 +284,8 @@ class Case:
 
     def stamp(self):
         """O que define os resultados do SU2 guardados em work/ (o cache usa so o vetor dv como chave)."""
-        txt = {f: open(os.path.join(self.dir, f)).read() for f in sorted(os.listdir(self.dir))
+        # chaves efetivas (comentarios e formatacao nao invalidam o cache)
+        txt = {f: read_cfg(os.path.join(self.dir, f)) for f in sorted(os.listdir(self.dir))
                if f == "solver.cfg" or (f.startswith("solver_") and f.endswith(".cfg"))}
         st = {"solver": txt, "mesh": os.path.basename(self.mesh), "condition": self.condition_keys,
               "ffd": [self.ffd_from_mesh, self.ffd_tag, list(self.ffd_degree), self.ffd_definition],

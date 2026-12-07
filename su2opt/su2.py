@@ -3,8 +3,11 @@
 Nao sabe nada de otimizacao: so arquivos e processos. Quem monta as chaves de cada etapa e o pipeline.py.
 """
 import csv
+import functools
 import os
 import re
+import shlex
+import shutil
 import subprocess
 
 
@@ -53,11 +56,53 @@ class SolverFailure(RuntimeError):
     O otimizador trata como design rejeitado; qualquer outra excecao e bug e aborta."""
 
 
+def executable(exe):
+    """Caminho do executavel do SU2: $SU2_RUN/<exe> se SU2_RUN estiver definido, senao o PATH."""
+    base = os.environ.get("SU2_RUN")
+    path = shutil.which(os.path.join(base, exe)) if base else shutil.which(exe)
+    if not path:
+        where = f"em SU2_RUN={base}" if base else "no PATH"
+        raise SystemExit(f"{exe} nao encontrado {where}: defina SU2_RUN com a pasta bin do SU2 "
+                         f"(ex.: export SU2_RUN=$HOME/su2/bin) ou ponha essa pasta no PATH. Diagnostico: python run.py env")
+    return path
+
+
+@functools.lru_cache(maxsize=None)
+def mpi_flavor():
+    """'openmpi', 'other' ou None (sem mpirun no PATH)."""
+    if not shutil.which("mpirun"):
+        return None
+    try:
+        out = subprocess.run(["mpirun", "--version"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return "other"
+    return "openmpi" if "Open MPI" in out.stdout + out.stderr else "other"
+
+
+def mpi_prefix(nproc):
+    """Prefixo do lancador MPI. SU2_MPIRUN (ex.: "mpiexec -n", "srun -n") substitui o padrao; o numero de processos
+    vai logo depois. Padrao: mpirun -np N; no Open MPI + --oversubscribe (mais processos que nucleos livres) e
+    --allow-run-as-root so quando roda como root (container). MPICH/Intel MPI recusam essas opcoes."""
+    custom = os.environ.get("SU2_MPIRUN")
+    if custom:
+        return shlex.split(custom) + [str(nproc)]
+    flavor = mpi_flavor()
+    if flavor is None:
+        raise SystemExit("mpirun nao encontrado: instale o MPI usado na compilacao do SU2 ou defina SU2_MPIRUN "
+                         "(ou rode com nproc: 1 / SU2_NP=1)")
+    cmd = ["mpirun"]
+    if flavor == "openmpi":
+        cmd.append("--oversubscribe")
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            cmd.append("--allow-run-as-root")
+    return cmd + ["-np", str(nproc)]
+
+
 def run(exe, cfg, cwd, nproc=1, expect=()):
-    """Roda `exe cfg` em `cwd` (mpirun se nproc>1); log em <cwd>/<exe>.log. Falha se rc!=0 ou faltar saida."""
-    cmd = [exe, os.path.basename(cfg)]
+    """Roda `exe cfg` em `cwd` (MPI se nproc>1); log em <cwd>/<exe>.log. Falha se rc!=0 ou faltar saida."""
+    cmd = [executable(exe), os.path.basename(cfg)]
     if nproc > 1:
-        cmd = ["mpirun", "--allow-run-as-root", "--oversubscribe", "-np", str(nproc)] + cmd
+        cmd = mpi_prefix(nproc) + cmd
     log = os.path.join(cwd, exe + ".log")
     with open(log, "w") as f:
         rc = subprocess.call(cmd, cwd=cwd, stdout=f, stderr=subprocess.STDOUT)

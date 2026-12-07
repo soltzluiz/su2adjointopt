@@ -72,7 +72,7 @@ def preflight(case, pipe):
 def grad_check(case, pipe, n=2, h=1e-3, functional=None):
     """Compara o gradiente adjunto com diferencas finitas do primal (a C_L fixo, se o caso for a C_L fixo).
     functional=None testa o objetivo; um nome (ex.: BUFFET) testa o adjunto da restricao aerodinamica.
-    Frente e tras separados: se diferem, a funcao tem degrau/joelho em dv=0 (HANDOFF 15) e a central engana."""
+    Frente e tras separados: se diferem, a funcao tem degrau/joelho em dv=0 (README, achado 15) e a central engana."""
     fun = [functional] if functional else []
     base = pipe.evaluate(np.zeros(pipe.ndv), fun)
     col = OBJECTIVES[functional][1] if functional else case.obj_col or case.objective

@@ -71,3 +71,31 @@ def test_evaluate_rejects_failed_design(tmp_path, monkeypatch):
     n = len(calls)
     assert o.evaluate(np.array([1e-3, 0.0]))["J"] == 0.04 and len(calls) == n  # cache
     assert open(os.path.join(tmp_path, "opt_hist.csv")).read().count("FALHOU:direct") == 1
+
+
+# ---------------- executaveis e lancador MPI -------------------------------------------------------------------
+def test_executable_from_su2_run(tmp_path, monkeypatch):
+    exe = tmp_path / "SU2_CFD"
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    monkeypatch.setenv("SU2_RUN", str(tmp_path))
+    assert su2.executable("SU2_CFD") == str(exe)
+    monkeypatch.setenv("SU2_RUN", str(tmp_path / "nada"))
+    with pytest.raises(SystemExit, match="SU2_RUN"):
+        su2.executable("SU2_CFD")
+
+
+def test_mpi_prefix(monkeypatch):
+    monkeypatch.delenv("SU2_MPIRUN", raising=False)
+    monkeypatch.setattr(su2, "mpi_flavor", lambda: "other")
+    assert su2.mpi_prefix(4) == ["mpirun", "-np", "4"]               # MPICH/Intel: sem opcoes do Open MPI
+    monkeypatch.setattr(su2, "mpi_flavor", lambda: "openmpi")
+    p = su2.mpi_prefix(4)
+    assert p[:2] == ["mpirun", "--oversubscribe"] and p[-2:] == ["-np", "4"]
+    assert ("--allow-run-as-root" in p) == (os.geteuid() == 0)
+    monkeypatch.setenv("SU2_MPIRUN", "srun -n")
+    assert su2.mpi_prefix(8) == ["srun", "-n", "8"]
+    monkeypatch.delenv("SU2_MPIRUN")
+    monkeypatch.setattr(su2, "mpi_flavor", lambda: None)
+    with pytest.raises(SystemExit, match="mpirun"):
+        su2.mpi_prefix(2)
