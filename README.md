@@ -77,6 +77,7 @@ cases/<caso>/
 | nomes dos contornos da malha | `design.yaml` / `boundaries` (gera os `MARKER_*` do SU2) | `clean`, `setup` |
 | C_L fixo ↔ alfa fixo, C_L alvo, alfa | `optimizer.yaml` / `condition` (`mode: fixed_cl` ou `fixed_alpha`) | `clean` |
 | a malha ou a caixa FFD | `design.yaml` (`mesh`, `ffd`) | `clean`, `setup`, `check` |
+| FFD do SU2 ou em Python, várias caixas, proteção | `design.yaml` (`param`, `ffd/boxes`, `ffd/protect`) | `clean`, `setup`, `check` |
 | as variáveis de projeto (direções, camadas fixas, passo) | `design.yaml` (`dv`; `bound` ou `max_displacement` na unidade da malha) | `clean` |
 | unidade da malha / da ferragem | `design.yaml` / `units` (m, mm); `clearance` / `units` | nada |
 | criar, retirar ou ligar/desligar restrições | `constraints.yaml` (um item por restrição; `enabled: false`) | nada |
@@ -104,6 +105,50 @@ boundaries:
   symmetry: []
 ```
 Todo marcador da malha tem que estar em um grupo; nome errado → erro com a lista de marcadores da malha. Os casos M6 continuam com os marcadores no `solver.cfg`.
+
+### Parametrização (`design.yaml` / `param`)
+- `param: su2` (padrão): FFD do próprio SU2. Exige caixa paralelepípeda: caixa torcida faz o SU2_DEF deixar nós sem mapear, sem erro (achado 42). O `check` para nesse caso.
+- `param: python`: a FFD é feita em `su2opt/param.py`.
+  - **Como funciona:**
+    - o SU2_DEF recebe as posições novas dos nós da superfície (`DV_KIND= SURFACE_FILE`) e só deforma a malha de volume;
+    - o SU2_DOT_AD grava dJ/dX por nó (`surface_sens.csv`, já com o adjunto da deformação de malha), e o gradiente sai de dJ/ddv = Σ dJ/dX · B · D.
+  - **O que permite:**
+    - caixas hexaédricas quaisquer (inversão trilinear por Newton);
+    - várias caixas;
+    - nós fora de todas as caixas ficam parados;
+    - proteção de junções e regiões.
+```yaml
+param: python
+ffd:
+  boxes:                               # 1 ou mais; cada uma com seus graus, camadas fixas e direcoes
+    - tag: PERNA
+      degree: [3, 2, 2]
+      definition: [24 numeros]         # 8 vertices na ordem do SU2; nao precisa ser paralelepipedo
+      fix: auto                        # opcional (padrao dv/fix). auto: camada fixa em toda face que a superficie
+                                       #   toca ou atravessa -> deslocamento continuo (C0) na borda da caixa
+      directions: [[0, 1, 0]]          # opcional (padrao dv/directions)
+    - tag: RODA
+      degree: [5, 3, 3]
+      definition: [...]
+  protect:                             # opcional
+    markers: [FUSELAGEM, PNEU]         # nos da superficie deformavel compartilhados com estes marcadores ficam
+                                       #   parados ('auto' = todos os nao deformaveis)
+    regions: [[xmin, ymin, zmin, xmax, ymax, zmax]]   # nos dentro ficam parados
+    blend: 0.03                        # transicao suave (3t^2-2t^3) ate esta distancia (unidade da malha)
+```
+- A forma de uma caixa (`tag`/`degree`/`definition`) também vale com `param: python`.
+- Caixas sobrepostas somam os deslocamentos.
+- `scale: auto` = 1% da menor aresta entre todas as caixas.
+- **Limitações:**
+  - `thickness`/`le_radius` exigem uma caixa só;
+  - `blend` usa distância euclidiana, não geodésica, e pode atravessar a peça se ela for fina;
+  - a leitura das posições no SU2_DEF faz busca linear, ~ n_nós² / n_proc.
+- **O `check` mostra:**
+  - por caixa: graus, camadas fixas, número de DVs, nós movidos e det(J) mín/centro (≤ 0.05 → erro);
+  - nós parados;
+  - pesos de proteção;
+  - saltos possíveis na borda das caixas e nas junções;
+  - SU2_DEF × `param.py` na superfície.
 
 ### Condição de voo (`optimizer.yaml` / `condition`)
 - `mode: fixed_cl` (+ `target_cl`): o SU2 ajusta alfa para manter o C_L. O objetivo e as restrições aerodinâmicas são derivados a C_L constante.
@@ -155,6 +200,7 @@ Depois: `setup` → `check` → `grad` → `opt`.
 | `config.py` | lê os arquivos do caso, detecta paredes/simetria/objetivo/nomes de arquivo, recusa chave desconhecida |
 | `su2.py` | cfg, execução, history, gradiente, critérios de convergência (`SolverFailure`) |
 | `ffd.py` | malha `.su2`, FFD de Bernstein em Python (o mesmo deslocamento do SU2_DEF na superfície) |
+| `param.py` | parametrização X = X0 + B(dv·D) nos dois modos; `param: python`: caixas hexaédricas quaisquer, várias caixas, proteção |
 | `pipeline.py` | etapas 1–5, funcionais extras, cache por design, rejeição de design que falha |
 | `constraints/geometric.py` | espessura, raio do bordo de ataque, volume e modo reverso |
 | `constraints/clearance.py` | ferragem interna: distância com sinal pele–pontos, KS, poda exata |
@@ -365,3 +411,18 @@ Pendente: SLSQP 2-3 it no RANS (pode enxergar o degrau); checar todas as colunas
     Volume negativo: SU2_DEF imprime "There are N elements with negative volume" (CVolumetricMovement); o pipeline
     (DEFORM_CONSOLE_OUTPUT=YES forcado) rejeita o design: motivo em result.json, status FALHOU:deform no opt_hist.csv.
     Teste em tests/test_su2.py. No 'grad' (diferencas finitas) a falha aborta o comando.
+43. param: python (FFD em python + SURFACE_FILE), para caixas torcidas/varias caixas/protecao sem regularizar a caixa.
+    Verificado no fonte do SU2 v8.6 e no M6 (fora do git):
+    - DV_KIND=SURFACE_FILE: SU2_DEF le 'indice_global x y z' (DV_FILENAME) e faz VarCoord = arquivo - atual em TODO
+      vertice do DV_MARKER; no ausente do arquivo vai para a ORIGEM (visto: erro 0.8 m) -> gravar todos os nos.
+      Mesma malha de volume que a rota FFD do SU2 (dif. 7e-11, 4 MPI); check SU2_DEF x param.py 5.6e-16.
+    - SU2_DOT_AD com SURFACE_FILE pula a projecao (of_grad.dat nao serve) mas grava surface_sens.csv (PointID,
+      Sensitivity_x/y/z = dJ/dX depois do adjunto da malha), identico ao da rota FFD (dif. 0).
+      sum dJ/dX . B . D reproduz o of_grad.dat do SU2 (5e-7 rel., precisao do arquivo).
+    - Caixa unitaria: B e ordem de DVs identicas ao modo su2 (tests/test_param.py); caixa torcida do tdp_rans:
+      inversao Newton 1e-10, Bernstein reproduz o mapa trilinear 1e-12.
+    - fix auto no modo python fixa tambem faces ATRAVESSADAS pela superficie (no modo su2 so as tocadas; ali a
+      superficie inteira esta dentro): deslocamento 0 na face -> sem degrau na borda da caixa.
+    - M6 Euler, mesma caixa do _val_euler em param: python: mesmo CD, mesma ordem de DVs, gradiente 1.7e-5 rel. do
+      modo su2 (arredondamento do of_grad.dat). Caixa torcida cobrindo so y<0.8, protecao por regiao (blend 0.05):
+      check 8e-17; gradiente x diferenca central 0.02% / 0.64% (DVs 57 e 56).

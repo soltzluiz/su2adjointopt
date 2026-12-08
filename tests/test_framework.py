@@ -1,5 +1,6 @@
 """Config (4 arquivos), registro de restricoes e montagem do adjunto combinado (C_L fixo), sem SU2."""
 import json
+import re
 import os
 import shutil
 import sys
@@ -235,4 +236,30 @@ def test_max_displacement(tmp_path):
     assert np.isclose(Case(str(d)).dv_bound, 0.05 / 0.01)
     open(d / "design.yaml", "w").write(y.replace("bound: 0.5", "bound: 0.5\n  max_displacement: 0.05"))
     with pytest.raises(SystemExit, match="max_displacement"):
+        Case(str(d))
+
+
+def test_param_python_config(tmp_path):
+    """param: python: forma de 1 caixa vira boxes[0]; boxes + protect; sem FFD_DEFINITION no cfg; stamp muda;
+    chaves so do modo python recusadas no modo su2."""
+    d = copy_case(tmp_path)
+    y = open(d / "design.yaml").read()
+    open(d / "design.yaml", "w").write("param: python\n" + y)
+    c = Case(str(d))
+    assert c.param == "python" and len(c.ffd_boxes) == 1 and c.ffd_boxes[0]["tag"] == c.ffd_tag
+    assert "FFD_DEFINITION" not in Pipeline(c)._cfg("deform", {})
+    (tmp_path / "b").mkdir()
+    assert c.stamp()["param"][0] == "python" and "param" not in Case(str(copy_case(tmp_path / "b"))).stamp()
+    box = "    - {tag: A, degree: [2, 2, 1], definition: [" + ", ".join(["0"] * 24) + "]}\n"
+    two = ("param: python\nffd:\n  boxes:\n" + box + box.replace("A,", "B,") +
+           "  protect: {markers: auto, blend: 0.01}\n")
+    body = re.sub(r"ffd:.*?\n(?=\S)", "", y, flags=re.S)
+    open(d / "design.yaml", "w").write(two + body)
+    c = Case(str(d))
+    assert [b["tag"] for b in c.ffd_boxes] == ["A", "B"] and c.ffd_protect["blend"] == 0.01
+    open(d / "design.yaml", "w").write(two.replace("B,", "A,") + body)
+    with pytest.raises(SystemExit, match="repetidas"):
+        Case(str(d))
+    open(d / "design.yaml", "w").write(two.replace("param: python\n", "") + body)
+    with pytest.raises(SystemExit, match="so existe com param: python"):
         Case(str(d))

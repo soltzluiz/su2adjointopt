@@ -273,5 +273,6 @@ def build(surf, case, y):
     f = UNITS[u] / UNITS[case.units]
     files = y["points"] if isinstance(y["points"], list) else [y["points"]]
     P = f * np.vstack([read_points(os.path.join(case.dir, fn)) for fn in files])
-    R = case.dv_bound * case.dv_scale * sum(np.linalg.norm(d) for d in case.dv_directions)
+    # deslocamento maximo possivel de um no: |dv| <= bound*scale em cada DV (vale para varias caixas e mascara)
+    R = case.dv_bound * case.dv_scale * float((np.abs(surf.B) @ np.linalg.norm(surf.D, axis=1)).max())
     return Clearance(surf, P, f * float(y.get("clearance", 0.0)), y.get("rho", 100.0), R, files)

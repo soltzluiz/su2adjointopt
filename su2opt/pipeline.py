@@ -1,6 +1,7 @@
 """Cadeia de chamadas do SU2 (uma por etapa) e cache por design. Nao sabe nada de otimizador nem de restricoes.
 
     1  SU2_DEF FFD_SETTING   caixa FFD na malha baseline            (uma vez: work/setup/mesh_ffd.su2)
+                             param: python -> so copia a malha sem bloco FFD (a FFD e feita em param.py)
     2  SU2_DEF               deforma a malha para o vetor dv TOTAL  (sempre a partir do baseline, nunca acumulado)
     3  SU2_CFD               primal na malha deformada
     4  SU2_CFD_AD            adjunto discreto do objetivo
@@ -20,6 +21,7 @@ import shutil
 import numpy as np
 
 from . import ffd, su2
+from .param import Box, Param
 from .config import COMBO_SUFFIX, OBJECTIVES, adj_suffix, objective_keys
 
 # Chaves que o framework impoe, com o motivo (README, achados 1 e 6):
@@ -57,21 +59,41 @@ class Pipeline:
         if self._mesh is None:
             if not os.path.exists(self.c.mesh_ffd):
                 raise SystemExit(f"{self.c.mesh_ffd} nao existe: rode 'setup' primeiro")
-            self._mesh = ffd.read_su2(self.c.mesh_ffd)
-            self.fix = ffd.auto_fixed_layers(self._mesh) if self.c.dv_fix == "auto" else \
-                {k: list(self.c.dv_fix.get(k, [])) for k in "ijk"}
-            self.dvs = ffd.dv_list(self._mesh["ffd_degree"], self.c.dv_directions, self.fix)
-            self.tag = self._mesh.get("ffd_tag", self.c.ffd_tag)
+            m = ffd.read_su2(self.c.mesh_ffd)
+            c = self.c
+            if c.param == "python":
+                self.boxes = [Box(b["tag"], b["definition"], b["degree"], b["fix"] or c.dv_fix,
+                                  b["directions"] or c.dv_directions) for b in c.ffd_boxes]
+                self._param = Param.from_boxes(m, self.boxes, c.markers, c.ffd_protect)
+                self.fix = self._param.fix
+                self.tag = ", ".join(b.tag for b in self.boxes)
+                self.dvs = self._param.labels
+            else:
+                self.fix = ffd.auto_fixed_layers(m) if c.dv_fix == "auto" else \
+                    {k: list(c.dv_fix.get(k, [])) for k in "ijk"}
+                self.dvs = ffd.dv_list(m["ffd_degree"], c.dv_directions, self.fix)
+                self.tag = m.get("ffd_tag", c.ffd_tag)
+                self._param = Param.from_su2(m, self.dvs, self.tag)
+            self._mesh = m
         return self._mesh
+
+    @property
+    def param(self):
+        """param.Param: X = X0 + B (dv * D) na superficie deformavel (modo su2 ou python)."""
+        self.mesh
+        return self._param
 
     @property
     def ndv(self):
         self.mesh
-        return len(self.dvs)
+        return self.param.ndv
 
     def dv_cfg(self, dv):
         """DV_KIND/DV_PARAM/DV_VALUE. SU2_DEF e SU2_DOT leem estas (DEFINITION_DV e so do python do SU2)."""
         self.mesh
+        if self.c.param == "python":   # posicoes dos nos no arquivo DV_FILENAME (step2_deform)
+            return {"DV_KIND": "SURFACE_FILE", "DV_PARAM": "( 1.0 )", "DV_VALUE": "0.0",
+                    "DV_FILENAME": "surface_positions.dat"}
         return {"DV_KIND": ", ".join(["FFD_CONTROL_POINT"] * len(self.dvs)),
                 "DV_PARAM": "; ".join(f"( {self.tag}, {i}, {j}, {k}, {d[0]:g}, {d[1]:g}, {d[2]:g} )"
                                       for i, j, k, d in self.dvs),
@@ -82,7 +104,7 @@ class Pipeline:
         c = self.c
         ov = {"DV_MARKER": f"( {', '.join(c.markers)} )", **c.boundary_keys, **FORCED, **c.condition_keys,
               **c.stage_cfg[stage], **keys}
-        if not c.ffd_from_mesh:
+        if c.param == "su2" and not c.ffd_from_mesh:
             ov["FFD_DEFINITION"] = "(" + ", ".join([c.ffd_tag] + [f"{x:g}" for x in c.ffd_definition]) + ")"
             ov["FFD_DEGREE"] = "(" + ", ".join(map(str, c.ffd_degree)) + ")"
         return ov
@@ -127,7 +149,9 @@ class Pipeline:
         self.check_stamp()
         d = os.path.dirname(self.c.mesh_ffd)
         os.makedirs(d, exist_ok=True)
-        if self.c.ffd_from_mesh:
+        if self.c.param == "python":
+            ffd.strip_ffd(self.c.mesh, self.c.mesh_ffd)   # a caixa nao vai para a malha
+        elif self.c.ffd_from_mesh:
             shutil.copy(self.c.mesh, self.c.mesh_ffd)
         else:
             base = os.path.join(d, "mesh_base.su2")
@@ -137,7 +161,18 @@ class Pipeline:
                         "DV_PARAM": "( 1.0 )", "DV_VALUE": "0.0"}, ["mesh_ffd.su2"], nproc=1)
         self._mesh = None
 
+    def write_positions(self, path, dv):
+        """SURFACE_FILE: 'indice_global x y z' de TODOS os nos dos marcadores deformaveis. O SU2_DEF faz
+        VarCoord = (posicao do arquivo) - (posicao atual) em todo vertice do DV_MARKER, e a posicao de um no ausente
+        do arquivo vale 0 -> ele iria para a origem (CSurfaceMovement::SetExternal_Deformation; README, achado 43).
+        Custo da leitura no SU2 ~ n_linhas x n_vertices (busca linear)."""
+        P = self.param
+        np.savetxt(path, np.c_[P.nodes, P.X0 + P.displacement(dv)], fmt=["%d", "%.15e", "%.15e", "%.15e"])
+
     def step2_deform(self, d, dv):
+        if self.c.param == "python":
+            os.makedirs(d, exist_ok=True)
+            self.write_positions(os.path.join(d, "surface_positions.dat"), dv)
         self._step("deform", d, "SU2_DEF", {"MESH_FILENAME": self.c.mesh_ffd, "MESH_OUT_FILENAME": "mesh_def.su2",
                                              "DEFORM_CONSOLE_OUTPUT": "YES", **self.dv_cfg(dv)}, ["mesh_def.su2"])
         su2.check_deform(os.path.join(d, "SU2_DEF.log"))
@@ -159,13 +194,30 @@ class Pipeline:
         os.makedirs(d, exist_ok=True)
         restart, solution = self.c.adj_files(suffix)
         self._link(os.path.join(adjoint_dir, restart), os.path.join(d, solution))
-        self._step("dot", d, "SU2_DOT_AD", {"MATH_PROBLEM": "DISCRETE_ADJOINT", "MESH_FILENAME": mesh,
-                                            "GRAD_OBJFUNC_FILENAME": "of_grad.dat",
-                                            **self.dv_cfg(np.zeros(self.ndv)), **(keys or {})}, ["of_grad.dat"])
-        g = np.array(su2.read_grad(os.path.join(d, "of_grad.dat")))
+        if self.c.param == "python":
+            # dJ/dX por no (inclui o adjunto da deformacao de malha) -> projecao aqui (param.Param.project)
+            self._step("dot", d, "SU2_DOT_AD", {"MATH_PROBLEM": "DISCRETE_ADJOINT", "MESH_FILENAME": mesh,
+                                                "OUTPUT_FILES": "( SURFACE_CSV )", "SURFACE_SENS_FILENAME": "surface_sens",
+                                                **self.dv_cfg(None), **(keys or {})}, ["surface_sens.csv"])
+            g = self.param.project(self.read_sens(os.path.join(d, "surface_sens.csv")))
+        else:
+            self._step("dot", d, "SU2_DOT_AD", {"MATH_PROBLEM": "DISCRETE_ADJOINT", "MESH_FILENAME": mesh,
+                                                "GRAD_OBJFUNC_FILENAME": "of_grad.dat",
+                                                **self.dv_cfg(np.zeros(self.ndv)), **(keys or {})}, ["of_grad.dat"])
+            g = np.array(su2.read_grad(os.path.join(d, "of_grad.dat")))
         if len(g) != self.ndv:
             raise RuntimeError(f"of_grad.dat com {len(g)} valores, esperado {self.ndv}")
         return g
+
+    def read_sens(self, path):
+        """surface_sens.csv (PointID, x, y, z, Sensitivity_x/y/z, ...) -> dJ/dX nos nos da parametrizacao."""
+        a = np.loadtxt(path, delimiter=",", skiprows=1, usecols=(0, 4, 5, 6), ndmin=2)
+        S = np.zeros((len(self.mesh["xyz"]), 3))
+        S[a[:, 0].astype(int)] = a[:, 1:]
+        miss = np.setdiff1d(self.param.nodes[np.any(self.param.B != 0, axis=1)], a[:, 0].astype(int))
+        if len(miss):
+            raise RuntimeError(f"{path}: {len(miss)} nos moveis sem sensibilidade")
+        return S[self.param.nodes]
 
     # ---------------- objetivo ------------------------------------------------------------------------------------
     # Sem optimizer.yaml/objective: J = coluna do OBJECTIVE_FUNCTION do solver.cfg (como antes).

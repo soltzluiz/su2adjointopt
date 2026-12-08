@@ -96,7 +96,7 @@ class Case:
 
     # ---------------- design.yaml ----------------------------------------------------------------------------
     def _design(self, p):
-        y = _load_yaml(p("design.yaml"), ("name", "mesh", "units", "nproc", "work", "markers", "boundaries", "ffd", "dv"),
+        y = _load_yaml(p("design.yaml"), ("name", "mesh", "units", "nproc", "work", "markers", "boundaries", "param", "ffd", "dv"),
                        ("mesh", "ffd"))
         self.name = y.get("name", os.path.basename(self.dir))
         self.mesh = p(y["mesh"])
@@ -114,13 +114,50 @@ class Case:
                     raise SystemExit(f"design.yaml/boundaries: '{k}' vazio")
             self.markers_yaml = list(self.boundaries["deform"])
 
-        f = _check_keys(y["ffd"], ("from_mesh", "tag", "degree", "definition"), "design.yaml/ffd")
+        # param: su2 (FFD do SU2, padrao) | python (FFD em python + SURFACE_FILE no SU2; caixas quaisquer, varias,
+        # protecao de juncoes). README, secao Referencia/design.yaml.
+        self.param = str(y.get("param", "su2"))
+        if self.param not in ("su2", "python"):
+            raise SystemExit("design.yaml/param: use su2 ou python")
+        f = _check_keys(y["ffd"], ("from_mesh", "tag", "degree", "definition", "boxes", "protect"), "design.yaml/ffd")
         self.ffd_from_mesh = bool(f.get("from_mesh", False))
         self.ffd_tag = f.get("tag", "BOX")
         self.ffd_degree = tuple(f.get("degree", (0, 0, 0)))
         self.ffd_definition = f.get("definition")
-        if not self.ffd_from_mesh and (self.ffd_definition is None or len(self.ffd_definition) != 24):
-            raise SystemExit("design.yaml/ffd: 'definition' precisa de 24 numeros (8 vertices x,y,z) ou from_mesh: true")
+        self.ffd_boxes = None
+        self.ffd_protect = None
+        if self.param == "su2":
+            for k in ("boxes", "protect"):
+                if k in f:
+                    raise SystemExit(f"design.yaml/ffd/{k} so existe com param: python")
+            if not self.ffd_from_mesh and (self.ffd_definition is None or len(self.ffd_definition) != 24):
+                raise SystemExit("design.yaml/ffd: 'definition' precisa de 24 numeros (8 vertices x,y,z) ou from_mesh: true")
+        else:
+            if self.ffd_from_mesh:
+                raise SystemExit("design.yaml/ffd/from_mesh nao existe com param: python (use definition ou boxes)")
+            boxes = f.get("boxes")
+            if boxes is None:          # forma de 1 caixa (tag/degree/definition) tambem vale
+                boxes = [{"tag": self.ffd_tag, "degree": list(self.ffd_degree), "definition": self.ffd_definition}]
+            elif "definition" in f or "degree" in f:
+                raise SystemExit("design.yaml/ffd: use 'boxes' OU tag/degree/definition, nao os dois")
+            self.ffd_boxes = []
+            for n, b in enumerate(boxes):
+                b = _check_keys(b, ("tag", "degree", "definition", "fix", "directions"), f"design.yaml/ffd/boxes[{n}]")
+                if b.get("definition") is None or len(b["definition"]) != 24 or len(b.get("degree", ())) != 3:
+                    raise SystemExit(f"design.yaml/ffd/boxes[{n}]: 'definition' (24 numeros) e 'degree' (3) obrigatorios")
+                self.ffd_boxes.append({"tag": str(b.get("tag", f"BOX{n}")), "degree": [int(x) for x in b["degree"]],
+                                       "definition": [float(x) for x in b["definition"]], "fix": b.get("fix"),
+                                       "directions": b.get("directions")})
+            tags = [b["tag"] for b in self.ffd_boxes]
+            if len(set(tags)) != len(tags):
+                raise SystemExit(f"design.yaml/ffd/boxes: tags repetidas {tags}")
+            pr = f.get("protect")
+            if pr is not None:
+                pr = _check_keys(pr, ("markers", "regions", "blend"), "design.yaml/ffd/protect")
+                for r in pr.get("regions", []):
+                    if len(r) != 6:
+                        raise SystemExit("design.yaml/ffd/protect/regions: [xmin, ymin, zmin, xmax, ymax, zmax]")
+                self.ffd_protect = pr
 
         self.units = str(y.get("units", "m"))           # unidade da malha (converte a ferragem do clearance)
         if self.units not in UNITS:
@@ -137,11 +174,15 @@ class Case:
 
     def _auto_scale(self):
         """scale: auto = 1% da menor aresta da caixa FFD (independe da unidade da malha)."""
-        if self.ffd_definition is None:
+        defs = [b["definition"] for b in self.ffd_boxes] if self.ffd_boxes else [self.ffd_definition]
+        if defs[0] is None:
             raise SystemExit("design.yaml/dv/scale: auto precisa de ffd/definition (com from_mesh, informe um numero)")
-        C = [list(map(float, self.ffd_definition[3 * i:3 * i + 3])) for i in range(8)]
-        edge = lambda a, b: sum((C[a][q] - C[b][q]) ** 2 for q in range(3)) ** 0.5
-        return 0.01 * min(edge(1, 0), edge(3, 0), edge(4, 0))
+        out = []
+        for dfn in defs:      # varias caixas: a menor aresta de todas
+            C = [list(map(float, dfn[3 * i:3 * i + 3])) for i in range(8)]
+            edge = lambda a, b: sum((C[a][q] - C[b][q]) ** 2 for q in range(3)) ** 0.5
+            out.append(min(edge(1, 0), edge(3, 0), edge(4, 0)))
+        return 0.01 * min(out)
 
     def mesh_markers(self):
         """Marcadores (MARKER_TAG) da malha original, sem carregar a malha."""
@@ -298,6 +339,8 @@ class Case:
         st = {"solver": txt, "mesh": os.path.basename(self.mesh), "condition": self.condition_keys,
               "ffd": [self.ffd_from_mesh, self.ffd_tag, list(self.ffd_degree), self.ffd_definition],
               "dv": [self.dv_directions, self.dv_fix]}
+        if self.param == "python":  # so quando existe (caches antigos do modo su2 continuam validos)
+            st["param"] = ["python", self.ffd_boxes, self.ffd_protect]
         if self.obj_normalized:     # so quando existe (caches antigos continuam validos)
             st["objective"] = [self.obj_terms, self.obj_weights]
         if self.boundaries:

@@ -53,7 +53,7 @@ class ConstraintSet:
                 raise SystemExit("constraints.yaml (clearance): falta 'points' (arquivo(s) x y z da ferragem)")
             if t in GEOMETRIC:
                 if surf is None:
-                    surf = Surface(pipeline.mesh, pipeline.dvs, case.markers, case.sym_markers)
+                    surf = Surface(pipeline.mesh, pipeline.param, case.markers, case.sym_markers)
                 geo.append(build(surf, case, y))
             else:
                 self.aero.append(build(None, case, y))

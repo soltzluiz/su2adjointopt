@@ -6,9 +6,12 @@ mesh: malha.su2
 units: m                      # unidade da malha (SYSTEM_MEASUREMENTS= SI)
 nproc: 8                      # processos MPI por chamada do SU2 (SU2_NP no ambiente tem prioridade)
 work: work
+# FFD em python (SU2_DEF com SURFACE_FILE): aceita a caixa torcida abaixo sem regularizar, varias caixas e protecao.
+# Para voltar a FFD do SU2: param: su2 (exige paralelepipedo, ver comentario da caixa). README, Parametrizacao.
+param: python
 
 boundaries:
-  deform: [W_TDP_INTRADORSO, W_TDP_EXTRADORSO]          # familias morphadas (toda a superficie dentro da caixa)
+  deform: [W_TDP_INTRADORSO, W_TDP_EXTRADORSO]          # familias morphadas (nos fora da caixa ficam parados)
   walls: [W_TDP_INTRADORSO, W_TDP_EXTRADORSO, W_TDP_FAIR_RWD, W_TDP_FAIR_TIRE, W_TDP_TIRE_RWD,
           B_SPINNER, B_FWD, B_RWD]                      # paredes viscosas adiabaticas; CD e area separada somam todas
   farfield: [BDRY_FAR]
@@ -19,8 +22,10 @@ ffd:
   degree: [5, 3, 3]           # graus em i, j, k (pontos de controle = grau + 1)
   # 8 vertices na ordem do SU2 (face k=0: 1-4, face k=1: 5-8). Mantidos como enviados: os vertices 1-6 formam um
   # paralelepipedo (i 1.015, j 0.299, k 0.342 m), mas 7 e 8 nao fecham a caixa (face de cima torcida: aresta j do
-  # topo 0.079 x 0.299 na base). O 'check' diz se a superficie morphada cabe inteira dentro.
-  # Paralelepipedo fechado seria: 7 = (5.5342, -0.4407, 0.1649), 8 = (4.5237, -0.5265, 0.1191).
+  # topo 0.079 x 0.299 na base). Com param: python isso e valido (hexaedro, det(J) min 26% do centro); com
+  # param: su2 nao (o SU2_DEF deixa nos sem mapear). Paralelepipedo fechado para param: su2:
+  # 7 = (5.5342, -0.4407, 0.1649), 8 = (4.5237, -0.5265, 0.1191).
+  # Nos das familias morphadas fora da caixa ficam parados; fix: auto fixa as faces que a superficie atravessa.
   definition: [
     4.56518194416677, -0.840643349975144, -0.20639228364825973,
     5.575588372318499, -0.7547555840769762, -0.16063937905361342,
@@ -31,6 +36,15 @@ ffd:
     5.640268623745719, -0.5118171478891671, 0.17353404641136478,
     4.541835714418999, -0.7455003558178594, 0.13058220000076992
   ]
+  # Juncoes com familias que nao deformam (W_TDP_FAIR_RWD, W_TDP_FAIR_TIRE, pneu, B_*): nos compartilhados parados e
+  # transicao suave ate 'blend' (m). Ajuste blend depois de ver a malha (check imprime quantos nos ficam em transicao).
+  protect:
+    markers: auto
+    blend: 0.03
+  # Varias caixas (ex.: uma na perna e outra na roda, cada uma com seus graus) - troque tag/degree/definition por:
+  # boxes:
+  #   - {tag: PERNA, degree: [3, 2, 2], definition: [24 numeros]}
+  #   - {tag: RODA,  degree: [5, 3, 3], definition: [24 numeros], directions: [[0, 1, 0]]}
 
 dv:
   directions: [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]   # pontos de controle movem em y e z

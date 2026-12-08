@@ -16,6 +16,7 @@ import numpy as np
 import scipy.sparse as sp
 
 from .. import ffd
+from ..param import Param
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -37,18 +38,22 @@ def _triangles(elems):
 class Surface:
     """Nos da parede dentro da caixa FFD: X0, (u,v,w), triangulos, B e direcoes dos DVs; cortes por estacao."""
 
-    def __init__(self, mesh, dvs, markers, sym_markers):
+    def __init__(self, mesh, param, markers, sym_markers):
+        """param: param.Param (modo su2 ou python) ou, por compatibilidade, a lista de DVs (i, j, k, dir) do FFD do SU2."""
         m = ffd.read_su2(mesh) if isinstance(mesh, str) else mesh
-        nodes = m["ffd_nodes"]
+        if not isinstance(param, Param):
+            param = Param.from_su2(m, param)
+        self.param = param
+        nodes = param.nodes
         loc = -np.ones(len(m["xyz"]), int)
         loc[nodes] = np.arange(len(nodes))
         wall = np.unique(np.concatenate([np.ravel(m["markers"][k]) for k in markers]))
         if np.any(loc[wall] < 0):
             raise ValueError(f"{np.sum(loc[wall] < 0)} nos de {markers} fora da caixa FFD")
-        self.uvw = m["ffd_uvw"]
-        self.X0 = m["xyz"][nodes]
-        self.B = ffd.b_matrix(m, dvs)
-        self.D = np.array([d[3] for d in dvs])
+        self.uvw = param.uvw      # None com varias caixas (cortes v = cte so existem com uma caixa)
+        self.X0 = param.X0
+        self.B = param.B
+        self.D = param.D
         self.n = len(nodes)
         self.tri = loc[np.vstack([_triangles(m["markers"][k]) for k in markers])]
         e = np.vstack([self.tri[:, [0, 1]], self.tri[:, [1, 2]], self.tri[:, [2, 0]]])
@@ -74,6 +79,8 @@ class Surface:
         """Corte v = v0: pontos (pares no/peso), (u, w), indices de extradorso/intradorso ordenados em u, LE, TE."""
         if v0 in self._sections:
             return self._sections[v0]
+        if self.uvw is None or np.isnan(self.uvw).any():
+            raise ValueError("cortes por estacao (thickness/le_radius) exigem uma caixa so contendo toda a superficie")
         va, vb = self.uvw[self.edges[:, 0], 1], self.uvw[self.edges[:, 1], 1]
         msk = ((va - v0) * (vb - v0) <= 0) & (va != vb)
         a, b = self.edges[msk, 0], self.edges[msk, 1]
