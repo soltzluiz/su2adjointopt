@@ -6,6 +6,8 @@ Restrições geométricas são calculadas em Python, com derivadas exatas; as ae
 O framework não conhece o caso: tudo o que é específico fica numa pasta `cases/<caso>/`.
 
 ## 1. Instalação (uma vez por máquina)
+> No modo fila (Python no PC Windows e SU2 no cluster), o PC não precisa de SU2 nem de MPI: siga só o item 3 e depois o roteiro "Migração para o cluster". O `env` serve apenas para o modo local.
+
 1. **SU2 v8.6 com AD e MPI**:
    ```bash
    ./meson.py build -Denable-autodiff=true -Dwith-mpi=enabled --prefix=$HOME/su2
@@ -118,6 +120,86 @@ SANDBOX/<caso>/                          check_ffd, fd (teste de gradiente), smo
 3. Siga com `setup`, `check`, `eval`, `grad` e `opt`, como no passo a passo.
 
 **Tempo de fila:** cada design são 4 jobs em sequência (deform, primal, adjunto, dot) mais os funcionais extras. A espera na fila entra 4 vezes por design.
+
+### Migração para o cluster (roteiro, em ordem)
+O monitor da fila é o próprio `run.py`. Enquanto `eval`, `grad` ou `opt` rodam, ele:
+- submete cada etapa via `submit_cmd` (plink);
+- olha a pasta da etapa a cada `poll_seconds`;
+- segue para a etapa seguinte quando a atual termina.
+
+Não existe processo separado para manter rodando. Para acompanhar de outra janela, use `python run.py <caso> jobs`.
+
+**1. PC Windows (uma vez)**
+- Instale o Python 3 e rode `pip install numpy scipy pyyaml matplotlib pytest`.
+- Clone este repositório no disco local, **não** na rede. O cache da superfície (`cases/<caso>/.cache/`) e os cfgs-modelo ficam no PC; só os dados vão para a rede.
+- Mapeie a pasta topo da rede, por exemplo como `Z:`, e crie nela `MESH`, `SIMULATION`, `POSPROC` e `SANDBOX`.
+- Coloque a malha baseline em `MESH/<caso>/` e, no `design.yaml`, use `mesh: MESH/<caso>/<baseline>.su2`. O caminho é relativo à raiz.
+- `pytest -q tests` tem que passar no PC: confere a parte Python sem o SU2.
+
+**2. plink (uma vez)**
+
+O plink é o PuTTY em linha de comando e vem junto no instalador do PuTTY.
+1. No PuTTYgen, gere uma chave e salve a privada (`.ppk`). Ponha a pública no servidor, em `~/.ssh/authorized_keys`.
+2. No PuTTY, crie uma sessão salva (exemplo de nome: `SRV`) com host e usuário, e a chave em Connection → SSH → Auth. Uma alternativa à chave na sessão é deixá-la carregada no Pageant.
+3. Aceite a chave do host uma vez, sem `-batch`: `plink -load SRV "echo ok"`.
+4. Teste: `plink -batch -load SRV "echo ok"` tem que imprimir `ok` sem perguntar nada. Se pedir senha ou confirmação, o `opt` vai travar ou falhar.
+5. Teste o comando de submissão do cluster na mão, com um `job.yaml` qualquer:
+   `plink -batch -load SRV "<SEU_COMANDO_DE_SUBMISSAO> /dados/proj/SANDBOX/teste/job.yaml"`.
+   Se o comando exigir `module load` ou outra preparação do ambiente, encadeie com `&&` dentro das aspas.
+
+**3. `cluster.yaml` (copie de `cases/tdp_rans/cluster.yaml` para a pasta do caso)**
+```yaml
+runner: queue
+root_windows: "Z:/PROJ"                 # raiz como o PC vê (ou "//servidor/proj")
+root_unix: "/dados/proj"                # a MESMA pasta como o servidor vê
+version: "8.3.0"
+place: "free"
+ncpus: 80                               # ou por etapa: {deform: 40, primal: 80, adjoint: 80, dot: 40}
+walltime: {deform: 2h, primal: 1d, adjoint: 1d, dot: 4h}
+submit_cmd: 'plink -batch -load SRV "<SEU_COMANDO_DE_SUBMISSAO> {job}"'   # {job}: job.yaml em caminho Unix
+poll_seconds: 120
+log_glob: ["<arquivo de saída que a fila grava na pasta do job>"]        # ex.: "*.out", "*.o[0-9]*"
+```
+- **Aspas:** aspas simples por fora (YAML) e duplas no comando remoto (plink). `{job}`, `{job_name}` e `{workdir}` são trocados pelo Python. Os caminhos não têm espaços: evite espaços nos nomes das pastas e do caso.
+- **`log_glob`:** é o arquivo que a fila grava com o stdout do SU2. É por ele que o Python sabe que a etapa terminou (`Exit Success`) ou falhou. Se estiver errado, a etapa fica `queued` para sempre.
+- **Formato do job diferente do modelo:** use `job_template: meu_job.yaml`, com os campos `{job_name}`, `{walltime}`, `{ncpus}`, `{version}`, `{workdir}`, `{arguments}`, `{application}` e `{place}`.
+
+**4. Validação, em ordem (cada passo só depois do anterior ok)**
+
+| Comando | O que confere | Esperado |
+|---|---|---|
+| `smoke` | O SU2 do cluster tem o que o framework usa: SU2_CFD_AD, SU2_DOT_AD, `SURFACE_FILE`, restart não compacto, caminho relativo | `smoke ok` e 4 jobs `done` em `SANDBOX/<caso>/smoke`. Se falhar, a mensagem diz qual dos 4 itens. [Suposição] Na 8.3.0 pode faltar o build com AD. |
+| `setup` | Cache da superfície (`param: python`) ou caixa FFD (`param: su2`) | sem erro |
+| `check` | Pré-voo; um job SU2_DEF em `SANDBOX/<caso>/check_ffd` | `SU2_DEF x param.py: erro max ~1e-15` |
+| `eval` | Baseline completo (4 jobs) | primal convergido; malha e `.dv` não aparecem para o baseline |
+| `grad 2 1e-3` | Adjunto x diferenças finitas (vários jobs em `SANDBOX`) | erro < ~1% em um dos lados |
+| `opt N` | Otimização | malhas `MESH/<caso>/<baseline>_<design>.su2` e linhas novas em `<baseline>_designs.csv` |
+
+**5. Durante a otimização**
+- **PC ligado:** o PC precisa ficar ligado e sem suspender (Energia → "nunca"), com a unidade de rede mapeada. Atualização do Windows reinicia o PC: pause-a.
+- **Retomada:** se o PC ou o Python cair, rode o **mesmo comando** de novo. Ele retoma a espera dos jobs já submetidos (`job_state.json`) sem submeter outra vez, e não refaz o que já terminou.
+- **Acompanhar:** `python run.py <caso> jobs` lista submetido/rodando/concluído/falhou, com as horas desde a submissão e o motivo.
+- **Resubmeter uma etapa:** apague o `job_state.json` da pasta dela e rode o comando de novo.
+- **Cancelar:** cancele o job no cluster **e** interrompa o Python (Ctrl+C). Ver limitação abaixo.
+
+**6. Falhas comuns**
+
+| Sintoma | Causa provável | O que fazer |
+|---|---|---|
+| `submit_cmd falhou 3 vezes` | plink pedindo senha ou chave de host, sessão `SRV` errada, VPN fora | refaça o item 2 até `plink -batch` responder sozinho |
+| `Unable to open mesh file` no log | `root_unix` não aponta para a mesma pasta que `root_windows` | confira com `plink -batch -load SRV "ls /dados/proj/MESH"` |
+| Etapa `queued` para sempre | `log_glob` não casa com o arquivo da fila, ou o job foi rejeitado ou cancelado | veja o nome do arquivo na pasta da etapa e ajuste o `log_glob`; ou ver limitação abaixo |
+| `walltime estourado` | o log parou de crescer sem `Exit Success` além de 1.1× o walltime | aumente o `walltime` da etapa ou o `ncpus` |
+| `Exit Success mas faltam [...]` | `OUTPUT_FILES` ou nome de arquivo mudou na versão do cluster | compare com o `smoke` |
+
+**Limitações conhecidas (pontos para estender, se precisar)**
+- **Job sem log nunca é detectado:** o Python só olha a pasta. Um job rejeitado ou cancelado na fila que nunca grava log deixa a etapa esperando para sempre. Extensão prevista em `QueueRunner.run` (`su2opt/cluster.py`):
+  - extrair o ID do job da saída do `submit_cmd` (regex) e guardá-lo em `job_state.json`;
+  - criar `status_cmd: plink -batch -load SRV "<comando de status> {job_id}"`;
+  - dar a etapa como falha quando o job sumir da fila sem `Exit Success`;
+  - criar um `queue_timeout` para o tempo máximo em fila sem log.
+- **Raízes não são testadas:** nada confere se `root_windows` e `root_unix` são a mesma pasta antes do primeiro job. Hoje o `smoke` revela isso (falha ao abrir a malha).
+- **Um job por vez:** as etapas e os designs são sequenciais, como no modo local. Diferenças finitas e funcionais extras multiplicam a espera na fila.
 
 ## Referência: o que editar para…
 
@@ -529,3 +611,7 @@ Pendente: SLSQP 2-3 it no RANS (pode enxergar o degrau); checar todas as colunas
     - param: python usa a baseline direto (sem copia nem FFD_SETTING); cache local da superficie (.cache/).
       check pelo surface_deformed.csv.
     - smoke local (8.6): as 4 verificacoes ok.
+    - Fila simulada (raizes diferentes + submit_cmd falso) x local: CD identico, gradiente rel. 0.0;
+      malha deformada, .dv e designs.csv em MESH/<caso>/.
+47. Migracao: README "Migracao para o cluster" (PC Windows, plink, cluster.yaml, validacao, falhas, limitacoes).
+    Monitor = o proprio run.py (sem processo separado). Pendente, se necessario: status_cmd/job_id/queue_timeout.
