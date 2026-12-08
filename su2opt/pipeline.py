@@ -211,7 +211,9 @@ class Pipeline:
 
     def read_sens(self, path):
         """surface_sens.csv (PointID, x, y, z, Sensitivity_x/y/z, ...) -> dJ/dX nos nos da parametrizacao."""
-        a = np.loadtxt(path, delimiter=",", skiprows=1, usecols=(0, 4, 5, 6), ndmin=2)
+        head = [h.strip().strip('"') for h in open(path).readline().split(",")]
+        cols = [head.index(k) for k in ("PointID", "Sensitivity_x", "Sensitivity_y", "Sensitivity_z")]
+        a = np.loadtxt(path, delimiter=",", skiprows=1, usecols=cols, ndmin=2)
         S = np.zeros((len(self.mesh["xyz"]), 3))
         S[a[:, 0].astype(int)] = a[:, 1:]
         miss = np.setdiff1d(self.param.nodes[np.any(self.param.B != 0, axis=1)], a[:, 0].astype(int))

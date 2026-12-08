@@ -130,3 +130,25 @@ def plot(secs, names, path):
     fig.savefig(path, dpi=150)
     print(f"figura: {path}")
 
+
+
+def yplus(case, pipe, dsn):
+    """y+ por parede no design dsn (padrao: baseline), do surface_flow.csv do primal. Exige VOLUME_OUTPUT com
+    PRIMITIVE no solver.cfg (o SU2 so grava Y_Plus nesse grupo). Criterio usual para SA sem lei de parede: y+ <= 1."""
+    path = os.path.join(case.work, f"dsn_{dsn}", "direct", "surface_flow.csv")
+    if not os.path.exists(path):
+        raise SystemExit(f"{path} nao existe: rode 'eval' antes")
+    head = [h.strip().strip('"') for h in open(path).readline().split(",")]
+    if "Y_Plus" not in head:
+        raise SystemExit("surface_flow.csv sem Y_Plus: ponha VOLUME_OUTPUT= (COORDINATES, SOLUTION, PRIMITIVE) no "
+                         "solver.cfg e rode 'clean' + 'eval'")
+    a = np.loadtxt(path, delimiter=",", skiprows=1, usecols=(head.index("PointID"), head.index("Y_Plus")), ndmin=2)
+    yp = dict(zip(a[:, 0].astype(int), a[:, 1]))
+    m = pipe.mesh
+    walls = [k for k in m["markers"] if k in (case.boundaries or {}).get("walls", case.markers)]
+    print(f"{'parede':<24}{'nos':>9}{'media':>9}{'p95':>9}{'max':>9}{'% > 1':>8}")
+    for k in walls:
+        v = np.array([yp[n] for n in np.unique(ffd.flat(m["markers"][k])) if n in yp])
+        if len(v):
+            print(f"{k:<24}{len(v):>9}{v.mean():>9.3f}{np.percentile(v, 95):>9.3f}{v.max():>9.3f}"
+                  f"{100 * (v > 1).mean():>7.1f}%")

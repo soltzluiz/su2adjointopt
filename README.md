@@ -251,6 +251,7 @@ O CD da malha RANS grossa tem um degrau de ~3.5e-5 (cerca de 0.2%) em torno de d
 | designs rejeitados em sequência no `opt` | primal instável longe do baseline (achados 17, 21) | `dv.bound` menor; olhar `work/opt_hist.csv` (coluna status) |
 | `grad`: frente e trás discordam | degrau do solver em dv = 0 (achado 15) | comparar o adjunto com o lado suave; `h` menor |
 | `stamp.json`: "gerado com outra configuração" | cfg/malha/caixa/DVs/condição/objetivo mudou | `clean` ou outro `work:` |
+| `yplus`: "sem Y_Plus" | restart compacto (achado 45) | `solver_primal.cfg` com `VOLUME_OUTPUT= (COORDINATES, SOLUTION, PRIMITIVE)` e `WRT_RESTART_COMPACT= NO`; `clean` + `eval` |
 | SU2 morto (`rc=137`, "Killed", sinal 9) | falta de RAM; o adjunto discreto RANS usa ~45 kB por nó (achado 44) | malha menor ou máquina com mais memória; nunca dois casos ao mesmo tempo |
 
 ### Dimensionamento (RANS SA, medido na M6 hexa 46k, achado 44)
@@ -449,3 +450,9 @@ Pendente: SLSQP 2-3 it no RANS (pode enxergar o degrau); checar todas as colunas
       cache 0.1 s. Ganho principal: memoria do processo Python, que fica residente enquanto o SU2 roda.
     - Marcador com triangulos e quads misturados (malha hibrida) quebrava np.ravel no numpy 2 (lista irregular):
       trocado por ffd.flat. Testes em tests/test_mesh_cache.py.
+45. y+: o SU2 v8 so grava Y_Plus (grupo PRIMITIVE do VOLUME_OUTPUT) no surface_flow.csv com WRT_RESTART_COMPACT=NO
+    (COutput::WriteToFile: restart compacto -> CSV de superficie so com os campos do restart; o flow.vtu tinha
+    Y_Plus e o CSV nao). As duas chaves vao em solver_primal.cfg (tdp_rans, carenagem_rans), so no primal.
+    O restart fica 2.6x maior (M6 46k: 3.3 -> 8.5 MB); o adjunto lido dele da historico identico ao do compacto.
+    Comando 'python run.py <caso> yplus [design]': media/p95/max/%>1 por parede.
+    pipeline.read_sens le o surface_sens.csv pelo nome das colunas (nao pela posicao).
