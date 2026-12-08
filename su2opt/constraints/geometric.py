@@ -47,7 +47,7 @@ class Surface:
         nodes = param.nodes
         loc = -np.ones(len(m["xyz"]), int)
         loc[nodes] = np.arange(len(nodes))
-        wall = np.unique(np.concatenate([np.ravel(m["markers"][k]) for k in markers]))
+        wall = np.unique(np.concatenate([ffd.flat(m["markers"][k]) for k in markers]))
         if np.any(loc[wall] < 0):
             raise ValueError(f"{np.sum(loc[wall] < 0)} nos de {markers} fora da caixa FFD")
         self.uvw = param.uvw      # None com varias caixas (cortes v = cte so existem com uma caixa)
@@ -59,7 +59,7 @@ class Surface:
         e = np.vstack([self.tri[:, [0, 1]], self.tri[:, [1, 2]], self.tri[:, [2, 0]]])
         self.edges = np.unique(np.sort(e, axis=1), axis=0)
         # ponto no plano de simetria (fecha a superficie aberta no volume); sem simetria: centroide
-        symn = [np.ravel(m["markers"][k]) for k in sym_markers if k in m["markers"]]
+        symn = [ffd.flat(m["markers"][k]) for k in sym_markers if k in m["markers"]]
         self.sym_point = m["xyz"][np.unique(np.concatenate(symn))].mean(0) if symn else self.X0.mean(0)
         self._sections = {}
 

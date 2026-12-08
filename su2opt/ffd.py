@@ -7,80 +7,153 @@ E isso que permite calcular restricoes geometricas sem chamar o SU2 (constraints
 Suporta 1 caixa, 1 nivel, BEZIER; o resto gera erro explicito em vez de resultado errado.
 Convencao da caixa: i = corda, j = envergadura, k = espessura (o 'check' verifica).
 """
+import itertools
+import os
 from math import comb
 
 import numpy as np
 
 
-def read_su2(path):
-    """Pontos, elementos de marcador (tri/quad) e bloco FFD. Retorna dict."""
-    with open(path) as f:
-        lines = f.readlines()
+def flat(els):
+    """Nos de uma lista de elementos (tri e quad misturados: np.ravel falha no numpy 2) -> array int."""
+    return np.fromiter(itertools.chain.from_iterable(els), dtype=np.int64)
+
+
+def _chunks(f, n, size=500_000):
+    """Le n linhas de f em blocos (nao guarda o arquivo inteiro na memoria)."""
+    while n > 0:
+        k = min(n, size)
+        yield list(itertools.islice(f, k))
+        n -= k
+
+
+def _parse_su2(path):
+    """Leitura em fluxo: pontos (array), elementos de marcador, bloco FFD. O bloco NELEM (volume) e pulado sem ser
+    guardado: uma malha de 6M de nos nao vira GB de strings (readlines) so para ler a superficie."""
     out = {"markers": {}}
-    n = 0
-    while n < len(lines):
-        s = lines[n].strip()
-        if s.startswith("NDIME="):
-            ndim = int(s.split("=")[1])
-            if ndim != 3:
-                raise ValueError("so malhas 3D sao suportadas")
-        elif s.startswith("NPOIN="):
-            npoin = int(s.split("=")[1].split()[0])
-            a = np.loadtxt(lines[n + 1:n + 1 + npoin])
-            if a.shape[1] > ndim:  # coluna de indice presente
+    ndim = 3
+    with open(path) as f:
+        for line in f:
+            s = line.strip()
+            if s.startswith("NDIME="):
+                ndim = int(s.split("=")[1])
+                if ndim != 3:
+                    raise ValueError("so malhas 3D sao suportadas")
+            elif s.startswith("NELEM="):
+                for _ in itertools.islice(f, int(s.split("=")[1].split()[0])):
+                    pass
+            elif s.startswith("NPOIN="):
+                npoin = int(s.split("=")[1].split()[0])
                 xyz = np.empty((npoin, ndim))
-                xyz[a[:, ndim].astype(int)] = a[:, :ndim]
-            else:
-                xyz = a[:, :ndim]
-            out["xyz"] = xyz
-            n += npoin
-        elif s.startswith("MARKER_TAG="):
-            tag = s.split("=")[1].strip()
-            ne = int(lines[n + 1].split("=")[1])
-            els = []
-            for l in lines[n + 2:n + 2 + ne]:   # tipo VTK define o n. de nos (pode haver indice no fim)
-                t = list(map(int, l.split()))
-                els.append(t[1:1 + {3: 2, 5: 3, 9: 4}[t[0]]])
-            out["markers"][tag] = els
-            n += 1 + ne
-        elif s.startswith("FFD_NBOX="):
-            if int(s.split("=")[1]) != 1:
-                raise ValueError("ffd.py suporta 1 caixa FFD")
-        elif s.startswith("FFD_NLEVEL="):
-            if int(s.split("=")[1]) != 1:
-                raise ValueError("ffd.py suporta 1 nivel FFD")
-        elif s.startswith("FFD_TAG="):
-            out["ffd_tag"] = s.split("=")[1].strip()
-        elif s.startswith("FFD_DEGREE_I="):
-            out["ffd_degree"] = [int(lines[n + d].split("=")[1]) for d in range(3)]
-        elif s.startswith("FFD_BLENDING="):
-            if s.split("=")[1].strip() != "BEZIER":
-                raise ValueError(f"{s}: ffd.py suporta so BEZIER")
-        elif s.startswith("FFD_CORNER_POINTS="):
-            out["ffd_corners"] = np.loadtxt(lines[n + 1:n + 9])
-            n += 8
-        elif s.startswith("FFD_CONTROL_POINTS="):
-            nc = int(s.split("=")[1])
-            if nc == 0:          # bloco FFD incompleto (ex.: so vertices): ignorado
-                n += 1
-                continue
-            a = np.loadtxt(lines[n + 1:n + 1 + nc], ndmin=2)
-            I, J, K = out["ffd_degree"]
-            P = np.empty((I + 1, J + 1, K + 1, 3))
-            P[a[:, 0].astype(int), a[:, 1].astype(int), a[:, 2].astype(int)] = a[:, 3:6]
-            out["ffd_cp"] = P
-            n += nc
-        elif s.startswith("FFD_SURFACE_POINTS="):
-            ns = int(s.split("=")[1])
-            pts = {}
-            for l in lines[n + 1:n + 1 + ns]:
-                t = l.split()
-                pts[int(t[1])] = (float(t[2]), float(t[3]), float(t[4]))  # dedup por no
-            out["ffd_nodes"] = np.array(sorted(pts))
-            out["ffd_uvw"] = np.array([pts[i] for i in out["ffd_nodes"]])
-            n += ns
-        n += 1
+                row = 0
+                for ch in _chunks(f, npoin):
+                    a = np.loadtxt(ch, ndmin=2)
+                    if a.shape[1] > ndim:  # coluna de indice presente
+                        xyz[a[:, ndim].astype(int)] = a[:, :ndim]
+                    else:
+                        xyz[row:row + len(a)] = a[:, :ndim]
+                    row += len(a)
+                out["xyz"] = xyz
+            elif s.startswith("MARKER_TAG="):
+                tag = s.split("=")[1].strip()
+                ne = int(next(f).split("=")[1])
+                els = []
+                for l in itertools.islice(f, ne):   # tipo VTK define o n. de nos (pode haver indice no fim)
+                    t = l.split()
+                    els.append([int(x) for x in t[1:1 + {"3": 2, "5": 3, "9": 4}[t[0]]]])
+                out["markers"][tag] = els
+            elif s.startswith("FFD_NBOX="):
+                if int(s.split("=")[1]) != 1:
+                    raise ValueError("ffd.py suporta 1 caixa FFD (varias caixas: param: python)")
+            elif s.startswith("FFD_NLEVEL="):
+                if int(s.split("=")[1]) != 1:
+                    raise ValueError("ffd.py suporta 1 nivel FFD")
+            elif s.startswith("FFD_TAG="):
+                out["ffd_tag"] = s.split("=")[1].strip()
+            elif s.startswith("FFD_DEGREE_I="):
+                out["ffd_degree"] = [int(s.split("=")[1])] + [int(next(f).split("=")[1]) for _ in range(2)]
+            elif s.startswith("FFD_BLENDING="):
+                if s.split("=")[1].strip() != "BEZIER":
+                    raise ValueError(f"{s}: ffd.py suporta so BEZIER")
+            elif s.startswith("FFD_CORNER_POINTS="):
+                out["ffd_corners"] = np.loadtxt(list(itertools.islice(f, 8)))
+            elif s.startswith("FFD_CONTROL_POINTS="):
+                nc = int(s.split("=")[1])
+                if nc == 0:          # bloco FFD incompleto (ex.: so vertices): ignorado
+                    continue
+                a = np.loadtxt(list(itertools.islice(f, nc)), ndmin=2)
+                I, J, K = out["ffd_degree"]
+                P = np.empty((I + 1, J + 1, K + 1, 3))
+                P[a[:, 0].astype(int), a[:, 1].astype(int), a[:, 2].astype(int)] = a[:, 3:6]
+                out["ffd_cp"] = P
+            elif s.startswith("FFD_SURFACE_POINTS="):
+                pts = {}
+                for l in itertools.islice(f, int(s.split("=")[1])):
+                    t = l.split()
+                    pts[int(t[1])] = (float(t[2]), float(t[3]), float(t[4]))  # dedup por no
+                out["ffd_nodes"] = np.array(sorted(pts), int)
+                out["ffd_uvw"] = np.array([pts[i] for i in out["ffd_nodes"]]).reshape(-1, 3)
     return out
+
+
+CACHE_VERSION = 1
+
+
+def _cache_key(path):
+    st = os.stat(path)
+    return f"v{CACHE_VERSION}|{os.path.abspath(path)}|{st.st_size}|{st.st_mtime_ns}"
+
+
+def _save_cache(m, path, key):
+    arrs = {"key": np.array(key), "names": np.array(list(m["markers"]), dtype=object)}
+    for n, (tag, els) in enumerate(m["markers"].items()):
+        e = -np.ones((len(els), 4), np.int64)        # tri/quad (linha: 2) com -1 no fim
+        for r, el in enumerate(els):
+            e[r, :len(el)] = el
+        arrs[f"mk{n}"] = e
+    for k, v in m.items():
+        if k != "markers":
+            arrs["m_" + k] = np.asarray(v)
+    tmp = path + ".tmp.npz"
+    np.savez(tmp, **arrs)
+    os.replace(tmp, path)
+
+
+def _load_cache(path, key):
+    try:
+        z = np.load(path, allow_pickle=True)
+        if str(z["key"]) != key:
+            return None
+        m = {"markers": {}}
+        for n, tag in enumerate(z["names"]):
+            e = z[f"mk{n}"]
+            m["markers"][str(tag)] = [r[r >= 0].tolist() for r in e]
+        for k in z.files:
+            if k.startswith("m_"):
+                v = z[k]
+                m[k[2:]] = str(v) if v.dtype.kind in "UO" and v.ndim == 0 else v
+        return m
+    except (OSError, KeyError, ValueError):
+        return None
+
+
+def read_su2(path, cache=False):
+    """Pontos, elementos de marcador (tri/quad) e bloco FFD. Retorna dict.
+    cache=True: guarda/usa <path>.surf.npz (pontos + marcadores + FFD), valido enquanto o .su2 tiver o mesmo
+    tamanho e data de modificacao; malha nova ou regravada -> releitura automatica."""
+    if not cache:
+        return _parse_su2(path)
+    cpath, key = path + ".surf.npz", _cache_key(path)
+    if os.path.exists(cpath):
+        m = _load_cache(cpath, key)
+        if m is not None:
+            return m
+    m = _parse_su2(path)
+    try:
+        _save_cache(m, cpath, key)
+    except OSError as e:   # sem espaco/permissao: segue sem cache
+        print(f"  aviso: cache {cpath} nao gravado ({e})")
+    return m
 
 
 def strip_ffd(src, dst):

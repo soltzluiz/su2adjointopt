@@ -133,7 +133,7 @@ class Param:
         """Modo python. deform = marcadores deformaveis; protect = {'markers': [...], 'blend': L}: nos da superficie
         deformavel que tambem pertencem a esses marcadores ficam parados, e o deslocamento cresce suave
         (3t^2 - 2t^3, t = distancia/L) ate L. Distancia euclidiana, nao geodesica."""
-        nodes = np.unique(np.concatenate([np.ravel(mesh["markers"][k]) for k in deform]))
+        nodes = np.unique(np.concatenate([ffd.flat(mesh["markers"][k]) for k in deform]))
         X0 = mesh["xyz"][nodes]
         cols, D, labels, fixes, uvw1 = [], [], [], {}, None
         edges = surface_edges(mesh, deform, nodes)
@@ -197,7 +197,7 @@ def protect_weight(mesh, nodes, deform, protect):
     if mk == "auto":
         mk = [k for k in mesh["markers"] if k not in deform]
     deform_set = set(nodes.tolist())
-    P = sorted(deform_set & set(np.unique(np.concatenate([np.ravel(mesh["markers"][k]) for k in mk])).tolist())) \
+    P = sorted(deform_set & set(np.unique(np.concatenate([ffd.flat(mesh["markers"][k]) for k in mk])).tolist())) \
         if mk else []
     regions = protect.get("regions", [])
     w = np.ones(len(nodes))

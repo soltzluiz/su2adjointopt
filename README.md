@@ -199,7 +199,7 @@ Depois: `setup` → `check` → `grad` → `opt`.
 |---|---|
 | `config.py` | lê os arquivos do caso, detecta paredes/simetria/objetivo/nomes de arquivo, recusa chave desconhecida |
 | `su2.py` | cfg, execução, history, gradiente, critérios de convergência (`SolverFailure`) |
-| `ffd.py` | malha `.su2`, FFD de Bernstein em Python (o mesmo deslocamento do SU2_DEF na superfície) |
+| `ffd.py` | malha `.su2` (leitura em fluxo + cache da superfície em `work/setup/*.surf.npz`), FFD de Bernstein em Python |
 | `param.py` | parametrização X = X0 + B(dv·D) nos dois modos; `param: python`: caixas hexaédricas quaisquer, várias caixas, proteção |
 | `pipeline.py` | etapas 1–5, funcionais extras, cache por design, rejeição de design que falha |
 | `constraints/geometric.py` | espessura, raio do bordo de ataque, volume e modo reverso |
@@ -251,6 +251,17 @@ O CD da malha RANS grossa tem um degrau de ~3.5e-5 (cerca de 0.2%) em torno de d
 | designs rejeitados em sequência no `opt` | primal instável longe do baseline (achados 17, 21) | `dv.bound` menor; olhar `work/opt_hist.csv` (coluna status) |
 | `grad`: frente e trás discordam | degrau do solver em dv = 0 (achado 15) | comparar o adjunto com o lado suave; `h` menor |
 | `stamp.json`: "gerado com outra configuração" | cfg/malha/caixa/DVs/condição/objetivo mudou | `clean` ou outro `work:` |
+| SU2 morto (`rc=137`, "Killed", sinal 9) | falta de RAM; o adjunto discreto RANS usa ~45 kB por nó (achado 44) | malha menor ou máquina com mais memória; nunca dois casos ao mesmo tempo |
+
+### Dimensionamento (RANS SA, medido na M6 hexa 46k, achado 44)
+- **Memória:**
+  - adjunto ≈ 45 kB por nó (≈ 6.6× o primal, que usa ≈ 7 kB por nó). Malha híbrida (tetra/prisma) deve gastar mais por nó [Provável];
+  - RAM total ≈ nós × 45 kB + ~150 MB por processo MPI + sistema e Python;
+  - 32 GB → adjunto até ~0.5–0.6M nós; primal até ~3.5–4M.
+- **Tempo** (por iteração, por nó e por núcleo): primal ≈ 12.5 µs, adjunto ≈ 6.4 µs.
+  - Horas×núcleo por design ≈ nós × (12.5 µs × iterações do primal + 6.4 µs × iterações do adjunto) / 3600.
+  - CPU deste container; a sua pode ser mais rápida.
+- **Processos:** `nproc` ≈ nós / (20k a 50k); abaixo de ~20k nós por processo a comunicação domina.
 
 ## Histórico técnico (achados)
 Registro das decisões, das armadilhas do SU2 v8.6 encontradas e dos números de validação; os comentários do código citam
@@ -426,3 +437,15 @@ Pendente: SLSQP 2-3 it no RANS (pode enxergar o degrau); checar todas as colunas
     - M6 Euler, mesma caixa do _val_euler em param: python: mesmo CD, mesma ordem de DVs, gradiente 1.7e-5 rel. do
       modo su2 (arredondamento do of_grad.dat). Caixa torcida cobrindo so y<0.8, protecao por regiao (blend 0.05):
       check 8e-17; gradiente x diferenca central 0.02% / 0.64% (DVs 57 e 56).
+44. Malhas grandes (6.2M nos, 32 GB):
+    - Memoria do SU2 medida (1 processo, M6 RANS hexa 46k, 20 iteracoes): SU2_CFD 325 MB, SU2_CFD_AD 2148 MB
+      -> ~7 e ~45 kB/no. 6.2M: primal ~40 GB, adjunto ~270 GB [Provavel, linear]. Nao cabe em 32 GB.
+      Tempo (4 nucleos): primal 0.145 s/it, adjunto 0.074 s/it -> 12.5 e 6.4 us por no.iteracao.nucleo.
+    - Visto aqui: dois casos ao mesmo tempo -> adjunto morto por falta de RAM (rc=137).
+    - ffd.read_su2 lia o arquivo inteiro (readlines). Agora le em fluxo: pula o bloco de elementos de volume e le
+      os pontos em blocos de 500k. A superficie vai para work/setup/mesh_ffd.su2.surf.npz (pontos, marcadores,
+      FFD), refeito sozinho se o .su2 mudar (tamanho/data).
+      Malha sintetica de 2.05M nos (291 MB): leitura antiga com pico de 626 MB; em fluxo 213 MB, 1.4 s;
+      cache 0.1 s. Ganho principal: memoria do processo Python, que fica residente enquanto o SU2 roda.
+    - Marcador com triangulos e quads misturados (malha hibrida) quebrava np.ravel no numpy 2 (lista irregular):
+      trocado por ffd.flat. Testes em tests/test_mesh_cache.py.

@@ -59,7 +59,7 @@ class Pipeline:
         if self._mesh is None:
             if not os.path.exists(self.c.mesh_ffd):
                 raise SystemExit(f"{self.c.mesh_ffd} nao existe: rode 'setup' primeiro")
-            m = ffd.read_su2(self.c.mesh_ffd)
+            m = ffd.read_su2(self.c.mesh_ffd, cache=True)   # work/setup/mesh_ffd.su2.surf.npz
             c = self.c
             if c.param == "python":
                 self.boxes = [Box(b["tag"], b["definition"], b["degree"], b["fix"] or c.dv_fix,

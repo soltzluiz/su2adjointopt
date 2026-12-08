@@ -23,13 +23,13 @@ def junctions(m, param, deform, max_cp_disp):
         param = Param.from_su2(m, param)
     loc = -np.ones(len(m["xyz"]), int)
     loc[param.nodes] = np.arange(len(param.nodes))
-    mine = set(np.unique(np.concatenate([np.ravel(m["markers"][k]) for k in deform])).tolist())
+    mine = set(np.unique(np.concatenate([ffd.flat(m["markers"][k]) for k in deform])).tolist())
     md = param.max_disp()
     out = []
     for k, els in m["markers"].items():
         if k in deform:
             continue
-        shared = np.array(sorted(mine & set(np.unique(np.ravel(els)).tolist())), int)
+        shared = np.array(sorted(mine & set(np.unique(ffd.flat(els)).tolist())), int)
         if len(shared) == 0:
             continue
         disp = md[loc[shared]].max() * max_cp_disp
@@ -107,7 +107,7 @@ def preflight(case, pipe):
     if c.param == "su2":
         # toda a superficie deformavel tem que estar na caixa: o SU2_DEF ignora sem erro os nos que nao consegue
         # mapear (caixa torcida, nao-paralelepipedo: README, achado 42) e eles ficam parados enquanto os vizinhos andam
-        wall = np.unique(np.concatenate([np.ravel(m["markers"][k]) for k in c.markers]))
+        wall = np.unique(np.concatenate([ffd.flat(m["markers"][k]) for k in c.markers]))
         out = np.setdiff1d(wall, m["ffd_nodes"])
         if len(out):
             raise SystemExit(f"{len(out)} de {len(wall)} nos de {c.markers} fora da caixa FFD (ou nao mapeados pelo "
