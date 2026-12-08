@@ -7,6 +7,7 @@ E isso que permite calcular restricoes geometricas sem chamar o SU2 (constraints
 Suporta 1 caixa, 1 nivel, BEZIER; o resto gera erro explicito em vez de resultado errado.
 Convencao da caixa: i = corda, j = envergadura, k = espessura (o 'check' verifica).
 """
+import hashlib
 import itertools
 import os
 from math import comb
@@ -27,7 +28,7 @@ def _chunks(f, n, size=500_000):
         n -= k
 
 
-def _parse_su2(path):
+def _parse_su2(path, with_ffd=True):
     """Leitura em fluxo: pontos (array), elementos de marcador, bloco FFD. O bloco NELEM (volume) e pulado sem ser
     guardado: uma malha de 6M de nos nao vira GB de strings (readlines) so para ler a superficie."""
     out = {"markers": {}}
@@ -62,6 +63,8 @@ def _parse_su2(path):
                     t = l.split()
                     els.append([int(x) for x in t[1:1 + {"3": 2, "5": 3, "9": 4}[t[0]]]])
                 out["markers"][tag] = els
+            elif s.startswith("FFD_") and not with_ffd:
+                continue    # param: python ignora um bloco FFD antigo na malha (as linhas seguintes nao casam nada)
             elif s.startswith("FFD_NBOX="):
                 if int(s.split("=")[1]) != 1:
                     raise ValueError("ffd.py suporta 1 caixa FFD (varias caixas: param: python)")
@@ -99,9 +102,9 @@ def _parse_su2(path):
 CACHE_VERSION = 1
 
 
-def _cache_key(path):
+def _cache_key(path, with_ffd=True):
     st = os.stat(path)
-    return f"v{CACHE_VERSION}|{os.path.abspath(path)}|{st.st_size}|{st.st_mtime_ns}"
+    return f"v{CACHE_VERSION}|{os.path.abspath(path)}|{st.st_size}|{st.st_mtime_ns}|{int(with_ffd)}"
 
 
 def _save_cache(m, path, key):
@@ -137,18 +140,25 @@ def _load_cache(path, key):
         return None
 
 
-def read_su2(path, cache=False):
+def read_su2(path, cache=False, with_ffd=True):
     """Pontos, elementos de marcador (tri/quad) e bloco FFD. Retorna dict.
-    cache=True: guarda/usa <path>.surf.npz (pontos + marcadores + FFD), valido enquanto o .su2 tiver o mesmo
-    tamanho e data de modificacao; malha nova ou regravada -> releitura automatica."""
+    cache=True: guarda/usa <path>.surf.npz; cache=<pasta>: guarda nessa pasta (ex.: local, malha na rede).
+    Valido enquanto o .su2 tiver o mesmo caminho, tamanho e data de modificacao; senao, releitura automatica.
+    with_ffd=False: ignora o bloco FFD (param: python)."""
     if not cache:
-        return _parse_su2(path)
-    cpath, key = path + ".surf.npz", _cache_key(path)
+        return _parse_su2(path, with_ffd)
+    key = _cache_key(path, with_ffd)
+    if cache is True:
+        cpath = path + ".surf.npz"
+    else:
+        os.makedirs(cache, exist_ok=True)
+        cpath = os.path.join(cache, os.path.basename(path) + "_" +
+                             hashlib.sha1(key.split("|")[1].encode()).hexdigest()[:8] + ".surf.npz")
     if os.path.exists(cpath):
         m = _load_cache(cpath, key)
         if m is not None:
             return m
-    m = _parse_su2(path)
+    m = _parse_su2(path, with_ffd)
     try:
         _save_cache(m, cpath, key)
     except OSError as e:   # sem espaco/permissao: segue sem cache

@@ -1,8 +1,8 @@
 # Carenagem do trem de pouso (TDP) - RANS. Geometria e variaveis de projeto.
-# Falta: copiar a malha para esta pasta como malha.su2 (familias abaixo como MARKER_TAG) e os pontos em ferragem.xyz.
+# Falta: a malha na rede em MESH/tdp_rans/ (familias abaixo como MARKER_TAG), os pontos em ferragem.xyz e cluster.yaml.
 # Mudou algo aqui depois de rodar? 'clean' e 'setup' de novo.
 name: tdp_rans
-mesh: malha.su2
+mesh: MESH/tdp_rans/malha.su2  # com cluster.yaml (runner: queue): relativo a pasta topo da rede (root_windows)
 units: m                      # unidade da malha (SYSTEM_MEASUREMENTS= SI)
 nproc: 8                      # processos MPI por chamada do SU2 (SU2_NP no ambiente tem prioridade)
 work: work

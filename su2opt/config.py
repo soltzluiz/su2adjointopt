@@ -15,6 +15,7 @@ import os
 
 import yaml
 
+from .cluster import Cluster
 from .su2 import names, read_cfg
 
 STAGES = ("setup", "deform", "primal", "adjoint", "dot")
@@ -99,9 +100,24 @@ class Case:
         y = _load_yaml(p("design.yaml"), ("name", "mesh", "units", "nproc", "work", "markers", "boundaries", "param", "ffd", "dv"),
                        ("mesh", "ffd"))
         self.name = y.get("name", os.path.basename(self.dir))
-        self.mesh = p(y["mesh"])
+        # cluster.yaml (opcional): execucao em fila com pastas de rede (cluster.py). Sem ele: local, como sempre.
+        self.cluster = Cluster(p("cluster.yaml"))
+        k = self.cluster
+        if k.queue:
+            # mesh relativo a pasta topo (ex.: MESH/tdp/baseline.su2); saidas nas pastas padrao da rede
+            self.mesh = y["mesh"] if os.path.isabs(y["mesh"]) else k.in_root(y["mesh"])
+            self.work = p(y["work"]) if "work" in y else k.in_root("SIMULATION", self.name)
+            self.sandbox = k.in_root("SANDBOX", self.name)
+            self.posproc = k.in_root("POSPROC", self.name)
+            self.morph_dir = os.path.dirname(self.mesh)       # malhas deformadas ao lado da baseline
+        else:
+            self.mesh = p(y["mesh"])
+            self.work = p(y.get("work", "work"))
+            self.sandbox = self.work
+            self.posproc = os.path.join(self.work, "post")
+            self.morph_dir = None
+        self.cache_dir = os.path.join(self.dir, ".cache")    # local: cache da superficie da malha (nao vai a rede)
         self.nproc = int(os.environ.get("SU2_NP", y.get("nproc", 4)))   # SU2_NP no ambiente tem prioridade
-        self.work = p(y.get("work", "work"))
         self.mesh_ffd = os.path.join(self.work, "setup", "mesh_ffd.su2")
         self.markers_yaml = y.get("markers")
         self.boundaries = _check_keys(y.get("boundaries"), ("deform", "walls", "farfield", "symmetry"),
@@ -126,6 +142,8 @@ class Case:
         self.ffd_definition = f.get("definition")
         self.ffd_boxes = None
         self.ffd_protect = None
+        if self.param == "python":
+            self.mesh_ffd = self.mesh      # sem caixa no SU2: a baseline e usada direto (nem copia, nem FFD_SETTING)
         if self.param == "su2":
             for k in ("boxes", "protect"):
                 if k in f:

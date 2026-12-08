@@ -55,8 +55,69 @@ python run.py cases/<caso> eval                  # baseline: objetivo, gradiente
 python run.py cases/<caso> grad 2 1e-3 [FUNC]    # adjunto x diferenças finitas
 python run.py cases/<caso> opt 10                # SLSQP; interrompido, retoma pelo cache
 python run.py cases/<caso> cp                    # (asas) Cp em seções: baseline x melhor design
-python run.py cases/<caso> clean                 # apaga work/
+python run.py cases/<caso> yplus                 # y+ por parede no baseline
+python run.py cases/<caso> smoke                 # 4 jobs mínimos: o SU2 (do cluster) tem o que o framework usa?
+python run.py cases/<caso> jobs                  # modo fila: estado dos jobs
+python run.py cases/<caso> clean                 # apaga work/ (no modo fila, as malhas em MESH/ ficam)
 ```
+
+## Cluster com fila (`cluster.yaml`, Python no PC)
+O Python roda no seu PC e lê e escreve na pasta de rede. Cada execução do SU2 vira um `job.yaml` na pasta da etapa, no formato do cluster. Você submete o job (pelo PuTTY, ou automático com `submit_cmd`), e o Python espera o resultado e segue.
+
+**Pastas na raiz da rede:**
+```
+MESH/<caso>/<baseline>.su2               voce coloca (design.yaml: mesh: MESH/<caso>/<baseline>.su2)
+MESH/<caso>/<baseline>_<design>.su2      malha deformada de cada design (gravada direto pelo SU2_DEF)
+MESH/<caso>/<baseline>_<design>.dv       vetor de DVs do design
+MESH/<caso>/<baseline>_designs.csv       indice: design, J, CD, CL, dv_max, status, malha
+SIMULATION/<caso>/dsn_<design>/{deform,direct,adjoint,dot}/   cfg, job.yaml, job_state.json, saidas
+SIMULATION/<caso>/opt_hist.csv, stamp.json, objective_norm.json
+POSPROC/<caso>/                          x_opt.dat, opt_hist.csv, cp
+SANDBOX/<caso>/                          check_ffd, fd (teste de gradiente), smoke
+```
+
+**`cluster.yaml`** na pasta do caso (modelo em `cases/tdp_rans/cluster.yaml`):
+- `runner: queue`;
+- `root_windows`: a raiz como o PC vê, ex.: `Z:/PROJ`;
+- `root_unix`: a raiz como o servidor vê, ex.: `/dados/proj`;
+- `version`, `place`, `ncpus` (um número ou um por etapa), `walltime` (por etapa);
+- `submit_cmd`, `poll_seconds` e `log_glob`.
+
+**Caminhos:**
+- O Python usa a raiz Windows. Todo caminho absoluto em `.cfg` e `job.yaml` (`MESH_FILENAME`, `MESH_OUT_FILENAME`, `workdir`…) é convertido para a raiz Unix, com `/`.
+- A solução do primal (no adjunto) e a do adjunto (no dot) são lidas por caminho relativo (`../direct/restart_flow`), sem symlink. Funciona numa pasta de rede vista pelo Windows.
+- Arquivos são gravados com fim de linha Unix.
+
+**`job.yaml`:** mesmas chaves, ordem e espaços do modelo do cluster. Só os valores mudam: `job_name` = `<caso>_<pasta>_<etapa>`, `walltime`, `ncpus`, `version`, `workdir`, `arguments` (o cfg da etapa), `application` (SU2_DEF, SU2_CFD, SU2_CFD_AD ou SU2_DOT_AD) e `place`. Outro formato: `job_template:` aponta para um arquivo com os mesmos campos `{job_name}`, `{workdir}`… entre chaves.
+
+**Como o Python espera cada etapa:**
+- **Submissão:**
+  - `submit_cmd` vazio: imprime `SUBMETA: <job.yaml no servidor>` e espera você submeter;
+  - preenchido (ex.: `plink -batch -load SERVIDOR "comando {job}"`): submete sozinho.
+- **Checagem:** a cada `poll_seconds`, olha a pasta da etapa.
+  - **Concluído:** saídas esperadas presentes e `Exit Success` no log (`log_glob`: o arquivo onde o sistema de filas grava a saída do SU2).
+  - **Falha:** `Error Exit`, MPI abort ou sinal no log; ou o log parou de crescer além do walltime (+10%); ou `Exit Success` sem as saídas esperadas.
+  - Uma falha rejeita o design, como antes.
+- **`job_state.json`** guarda o estado de cada etapa:
+  - se o Python (ou o PC) cair, rodar o mesmo comando de novo retoma a espera dos jobs já submetidos, sem submeter outra vez;
+  - etapa já concluída com o mesmo cfg não é refeita.
+- **Rede:** falha ao ler a pasta não aborta: tenta de novo no ciclo seguinte.
+
+**Rede e arquivos grandes:**
+- A malha baseline é lida uma vez; a superfície fica em cache local, em `cases/<caso>/.cache/`.
+- O `check` compara pela superfície que o SU2_DEF grava (`surface_deformed.csv`), sem ler a malha de volume.
+- O SU2_DEF só grava a superfície, sem `.vtu` de volume, a menos que `solver_deform.cfg` defina `OUTPUT_FILES`.
+
+**Primeiro uso:**
+1. Preencha o `cluster.yaml`.
+2. Rode `smoke`, que submete 4 jobs pequenos (2 processos) em `SANDBOX/<caso>/smoke` e confere, na versão do cluster:
+   - restart não compacto com campos PRIMITIVE;
+   - adjunto lendo o primal por caminho relativo;
+   - SU2_DOT_AD com `SURFACE_FILE` gravando `surface_sens.csv`;
+   - SU2_DEF com `SURFACE_FILE` pondo os nós onde o arquivo manda.
+3. Siga com `setup`, `check`, `eval`, `grad` e `opt`, como no passo a passo.
+
+**Tempo de fila:** cada design são 4 jobs em sequência (deform, primal, adjunto, dot) mais os funcionais extras. A espera na fila entra 4 vezes por design.
 
 ## Referência: o que editar para…
 
@@ -209,6 +270,8 @@ Depois: `setup` → `check` → `grad` → `opt`.
 | `optimizer.py` | SLSQP (x = dv/scale, J/J0) |
 | `checks.py` | pré-voo (inclui juntas da superfície deformável com famílias fixas) e teste de gradiente (frente/trás/central) |
 | `env_check.py` | `python run.py env`: diagnóstico da instalação (SU2, MPI, Python) |
+| `cluster.py` | `cluster.yaml`: execução local (mpirun) ou em fila (`job.yaml`, espera, retomada), conversão de caminhos Windows→Unix |
+| `smoke.py` | `python run.py <caso> smoke`: 4 jobs mínimos conferindo no SU2 do cluster o que o framework usa |
 | `post.py` | Cp em seções |
 | `run.py` | linha de comando |
 | `tools/migrate_case.py` | converte um caso do formato antigo (`case.yaml` + `base.cfg`) |
@@ -456,3 +519,13 @@ Pendente: SLSQP 2-3 it no RANS (pode enxergar o degrau); checar todas as colunas
     O restart fica 2.6x maior (M6 46k: 3.3 -> 8.5 MB); o adjunto lido dele da historico identico ao do compacto.
     Comando 'python run.py <caso> yplus [design]': media/p95/max/%>1 por parede.
     pipeline.read_sens le o surface_sens.csv pelo nome das colunas (nao pela posicao).
+46. Execucao em fila com Python no PC (cluster.yaml, cluster.py):
+    - job.yaml no formato do cluster do usuario (chaves/ordem/espacos do modelo), um por etapa;
+      submit_cmd opcional; espera por log ('Exit Success' + saidas) com job_state.json (retomada sem resubmissao).
+    - Caminhos: root_windows (Python) -> root_unix (cfg e job.yaml).
+    - Sem symlinks: SOLUTION_FILENAME/SOLUTION_ADJ_FILENAME relativos.
+      [Seguro] O SU2 8.6 le ../primal/restart_flow: com caminho inexistente aborta com "Unable to open SU2 restart
+      file". O dot le ../adjoint/restart_adj + sufixo do objetivo. flow.meta (nome fixo, CEulerSolver) e copiado.
+    - param: python usa a baseline direto (sem copia nem FFD_SETTING); cache local da superficie (.cache/).
+      check pelo surface_deformed.csv.
+    - smoke local (8.6): as 4 verificacoes ok.

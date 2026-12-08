@@ -263,3 +263,23 @@ def test_param_python_config(tmp_path):
     open(d / "design.yaml", "w").write(two.replace("param: python\n", "") + body)
     with pytest.raises(SystemExit, match="so existe com param: python"):
         Case(str(d))
+
+
+def test_cluster_queue_paths(tmp_path):
+    """cluster.yaml com runner: queue: malha relativa a raiz da rede, pastas SIMULATION/SANDBOX/POSPROC e
+    malhas deformadas ao lado da baseline; cfg com caminhos do servidor."""
+    d = copy_case(tmp_path)
+    root = tmp_path / "rede"
+    (root / "MESH" / "caso").mkdir(parents=True)
+    y = open(d / "design.yaml").read()
+    mesh = re.search(r"^mesh:\s*(\S+)", y, re.M).group(1)
+    shutil.copy(os.path.join(RANS, mesh), root / "MESH" / "caso" / "base.su2")
+    open(d / "design.yaml", "w").write(re.sub(r"^mesh:.*$", "mesh: MESH/caso/base.su2", y, flags=re.M))
+    (d / "cluster.yaml").write_text(f'runner: queue\nroot_windows: "{root}"\nroot_unix: "/srv/p"\nncpus: 8\n')
+    c = Case(str(d))
+    assert c.mesh == os.path.join(str(root), "MESH/caso/base.su2")
+    assert c.work == os.path.join(str(root), "SIMULATION", c.name) and c.sandbox.endswith(os.path.join("SANDBOX", c.name))
+    p = Pipeline(c)
+    k = p._cfg("primal", {"MESH_FILENAME": c.mesh, "SOLUTION_FILENAME": "../direct/restart_flow.dat"})
+    assert k["MESH_FILENAME"] == "/srv/p/MESH/caso/base.su2" and k["SOLUTION_FILENAME"] == "../direct/restart_flow.dat"
+    assert p.design_mesh("abc", "x").endswith(os.path.join("MESH", "caso", "base_abc.su2"))

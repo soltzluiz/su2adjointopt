@@ -8,6 +8,7 @@ Cada avaliacao vai pelo cache do pipeline: retomar uma otimizacao refaz o caminh
 import glob
 import json
 import os
+import shutil
 
 import numpy as np
 from scipy.optimize import minimize
@@ -38,6 +39,11 @@ def optimize(case, pipe, maxiter=None):
                  constraints=[{"type": "ineq", "fun": gc, "jac": gj}] if cons.names else [],
                  options={"maxiter": maxiter or c.maxiter, "ftol": c.ftol, "disp": True})
     np.savetxt(os.path.join(c.work, "x_opt.dat"), r.x * c.dv_scale)
+    os.makedirs(c.posproc, exist_ok=True)       # resumo tambem na pasta de pos-processamento (POSPROC no modo fila)
+    np.savetxt(os.path.join(c.posproc, "x_opt.dat"), r.x * c.dv_scale)
+    hist = os.path.join(c.work, "opt_hist.csv")
+    if os.path.exists(hist):
+        shutil.copyfile(hist, os.path.join(c.posproc, "opt_hist.csv"))
     print(r.message)
     summary(case, pipe, cons, r.x * c.dv_scale)
 

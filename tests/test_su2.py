@@ -53,7 +53,8 @@ def test_evaluate_rejects_failed_design(tmp_path, monkeypatch):
     o = Pipeline.__new__(Pipeline)
     o._stamped = True
     o.c = type("C", (), {"work": str(tmp_path), "fail_penalty": 1.0, "obj_col": "CD", "mesh_ffd": "m.su2",
-                         "adj_suffix": "_cd", "history": "history.csv", "obj_normalized": False})()
+                         "adj_suffix": "_cd", "history": "history.csv", "obj_normalized": False,
+                         "morph_dir": None})()
     calls = []
 
     def primal(d, mesh, keys=None):
@@ -62,7 +63,7 @@ def test_evaluate_rejects_failed_design(tmp_path, monkeypatch):
             raise su2.SolverFailure(f"{d}/history.csv: nao convergiu")
         return {"CD": 0.02, "CL": 0.3, "AoA": 2.0, "rms[Rho]": -9.0}
 
-    monkeypatch.setattr(o, "step2_deform", lambda d, dv: None, raising=False)
+    monkeypatch.setattr(o, "step2_deform", lambda d, dv, out=None: None, raising=False)
     monkeypatch.setattr(o, "step3_primal", primal, raising=False)
     monkeypatch.setattr(o, "step4_adjoint", lambda d, m, p, s, k=None: {"rms[A_Rho]": -8.0}, raising=False)
     monkeypatch.setattr(o, "step5_dot", lambda d, m, a, s, k=None: np.ones(2), raising=False)
@@ -117,9 +118,10 @@ def test_negative_volume_is_registered(tmp_path, monkeypatch):
     o = Pipeline.__new__(Pipeline)
     o._stamped = True
     o.c = type("C", (), {"work": str(tmp_path), "fail_penalty": 1.0, "obj_col": "CD", "mesh_ffd": "m.su2",
-                         "adj_suffix": "_cd", "history": "history.csv", "obj_normalized": False})()
+                         "adj_suffix": "_cd", "history": "history.csv", "obj_normalized": False,
+                         "morph_dir": None})()
 
-    def deform(d, dv):
+    def deform(d, dv, out=None):
         raise su2.SolverFailure(f"{d}/SU2_DEF.log: 37 elementos com volume negativo apos a deformacao")
 
     monkeypatch.setattr(o, "step2_deform", deform, raising=False)

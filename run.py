@@ -9,6 +9,8 @@
     python run.py <caso> opt [maxiter]            SLSQP (retoma pelo cache)
     python run.py <caso> cp [design ...]          Cp em secoes: baseline x designs (padrao: melhor design)
     python run.py <caso> yplus [design]           y+ por parede (padrao: baseline); exige PRIMITIVE no VOLUME_OUTPUT
+    python run.py <caso> smoke                    4 jobs minimos: confere no cluster o que o framework usa do SU2
+    python run.py <caso> jobs                     estado dos jobs (modo fila): submetido/rodando/concluido/falhou
     python run.py <caso> clean                    apaga work/ (necessario apos mudar solver*.cfg ou design.yaml)
 
 <caso> = pasta com design.yaml, solver.cfg, constraints.yaml, optimizer.yaml (ver README).
@@ -21,7 +23,7 @@ import sys
 
 import numpy as np
 
-from su2opt import checks, env_check, optimizer, post
+from su2opt import cluster, smoke, checks, env_check, optimizer, post
 from su2opt.config import Case
 from su2opt.constraints import ConstraintSet
 from su2opt.pipeline import Pipeline
@@ -64,8 +66,18 @@ def main(argv):
         post.cp_compare(case, [zero] + (args or [best_design(case)]))
     elif cmd == "yplus":
         post.yplus(case, pipe, args[0] if args else pipe.design_dir(np.zeros(pipe.ndv))[0])
+    elif cmd == "smoke":
+        sys.exit(0 if smoke.run(case, pipe.runner) else 1)
+    elif cmd == "jobs":
+        rows = cluster.job_table(case.work) + (cluster.job_table(case.sandbox) if case.sandbox != case.work else [])
+        for d, st, job, age, why in rows:
+            print(f"{st:10s} {age:7.1f} h  {job}  {why}")
+        print(f"{len(rows)} jobs; " + ", ".join(f"{s}={sum(r[1] == s for r in rows)}"
+                                                for s in ("submitted", "running", "done", "failed")))
     elif cmd == "clean":
         shutil.rmtree(case.work, ignore_errors=True)
+        if case.morph_dir:
+            print(f"apagado {case.work}; as malhas deformadas em {case.morph_dir} foram mantidas")
     else:
         sys.exit(f"comando desconhecido: {cmd}\n{__doc__}")
 

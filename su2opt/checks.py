@@ -151,9 +151,15 @@ def preflight(case, pipe):
 
     rng = np.random.default_rng(0)
     dv = 0.1 * c.dv_scale * rng.uniform(-1, 1, pipe.ndv)
-    d = os.path.join(c.work, "check_ffd")
+    d = os.path.join(c.sandbox, "check_ffd")
     pipe.step2_deform(d, dv)
-    dX = ffd.read_su2(os.path.join(d, "mesh_def.su2"))["xyz"][P.nodes] - P.X0
+    # superficie que o SU2_DEF grava (PointID, x, y, z): nao le a malha de volume (pode ter GB, na rede)
+    a = np.loadtxt(os.path.join(d, "surface_deformed.csv"), delimiter=",", skiprows=1, usecols=(0, 1, 2, 3), ndmin=2)
+    Xs = np.full((len(m["xyz"]), 3), np.nan)
+    Xs[a[:, 0].astype(int)] = a[:, 1:]
+    if np.isnan(Xs[P.nodes]).any():
+        raise SystemExit(f"{d}/surface_deformed.csv sem {np.isnan(Xs[P.nodes]).any(1).sum()} nos da superficie")
+    dX = Xs[P.nodes] - P.X0
     err = np.abs(dX - P.displacement(dv)).max()
     print(f"SU2_DEF x param.py: erro max {err:.2e} (deslocamento max {np.abs(dX).max():.2e})")
     if err > 1e-8 * max(1.0, np.abs(P.X0).max()):
@@ -181,7 +187,7 @@ def grad_check(case, pipe, n=2, h=1e-3, functional=None):
         for s in (+1, -1):
             dv = np.zeros(pipe.ndv)
             dv[k] = s * h
-            d = os.path.join(case.work, "fd", f"dv{k}_h{h:g}_{'p' if s > 0 else 'm'}")
+            d = os.path.join(case.sandbox, "fd", f"dv{k}_h{h:g}_{'p' if s > 0 else 'm'}")
             hist = os.path.join(d, "direct", case.history)
             if os.path.exists(hist):   # reaproveita a rodada de um teste anterior
                 hh = su2.read_history(hist)

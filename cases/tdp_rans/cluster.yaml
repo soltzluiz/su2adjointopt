@@ -1,0 +1,16 @@
+# Execucao em fila: o Python roda no seu PC e le/escreve na pasta de rede; cada execucao do SU2 vira um job.yaml.
+# Pastas na raiz: MESH/<caso> (baseline + malha deformada de cada design), SIMULATION/<caso> (designs),
+# POSPROC/<caso> (resumos), SANDBOX/<caso> (check, teste de gradiente, smoke). README, secao "Cluster com fila".
+runner: queue                     # queue | local (mpirun nesta maquina)
+root_windows: "PREENCHER"         # pasta topo como o PC ve, ex.: "Z:/PROJ" ou "//servidor/proj"
+root_unix: "PREENCHER"            # a mesma pasta como o servidor ve, ex.: "/dados/proj"
+version: "8.3.0"
+place: "free"
+ncpus: 80                         # numero ou por etapa: {deform: 40, primal: 80, adjoint: 80, dot: 40}
+walltime: {deform: 2h, primal: 1d, adjoint: 1d, dot: 4h}
+# Comando que submete um job (rodado no PC). {job} = caminho Unix do job.yaml; {job_name}; {workdir}.
+# Vazio: o Python imprime "SUBMETA: <job.yaml>" e espera voce submeter (pelo PuTTY).
+# Automatico com o plink (PuTTY em linha de comando), ex.: plink -batch -load MEU_SERVIDOR "comando_de_submissao {job}"
+submit_cmd: ""
+poll_seconds: 120                 # a cada quanto tempo o Python olha se a etapa terminou
+log_glob: ["*.log", "*.out", "*.o[0-9]*"]   # arquivo onde o sistema de filas grava a saida do SU2 (ajuste ao seu)

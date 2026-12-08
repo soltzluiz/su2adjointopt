@@ -71,14 +71,22 @@ def shock(xc, cp, w=0.10, start=0.17):
     return x[d.argmax()], d.max()
 
 
+def pipe_mesh(c, dd):
+    """Malha deformada do design na pasta dd (modo fila: ao lado da baseline; local: dd/deform/mesh_def.su2)."""
+    if c.morph_dir:
+        stem = os.path.splitext(os.path.basename(c.mesh))[0]
+        return os.path.join(c.morph_dir, f"{stem}_{os.path.basename(dd).replace('dsn_', '')}.su2")
+    return os.path.join(dd, "deform", "mesh_def.su2")
+
+
 def cp_compare(c, dsns):
     """dsns: hashes (ou pastas) de designs; o primeiro e a referencia."""
-    out_dir = os.path.join(c.work, "post")
+    out_dir = c.posproc
     os.makedirs(out_dir, exist_ok=True)
     data = {}
     for d in dsns:
         dd = d if os.path.isdir(d) else os.path.join(c.work, f"dsn_{d}")
-        mesh = os.path.join(dd, "deform", "mesh_def.su2")
+        mesh = pipe_mesh(c, dd)
         J = json.load(open(os.path.join(dd, "result.json")))
         dv = np.loadtxt(os.path.join(dd, "dv.dat"))
         name = ("baseline" if not np.any(dv) else os.path.basename(dd).replace("dsn_", "")) + f" CD={J['CD']:.5f}"

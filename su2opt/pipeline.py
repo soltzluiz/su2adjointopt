@@ -20,7 +20,7 @@ import shutil
 
 import numpy as np
 
-from . import ffd, su2
+from . import cluster, ffd, su2
 from .param import Box, Param
 from .config import COMBO_SUFFIX, OBJECTIVES, adj_suffix, objective_keys
 
@@ -28,6 +28,8 @@ from .config import COMBO_SUFFIX, OBJECTIVES, adj_suffix, objective_keys
 #   FFD_CONTINUITY: 2ND_DERIVATIVE congela as 3 primeiras camadas sem aviso -> DVs mortos
 #   SENS_REMOVE_SHARP: no adjunto discreto usa eps = coef * 1 m e zera a sensibilidade da asa
 FORCED = {"FFD_CONTINUITY": "NO_DERIVATIVE", "SENS_REMOVE_SHARP": "NO"}
+# chaves do cfg com caminho: um caminho absoluto local vira o caminho do servidor (cluster.yaml, modo fila)
+PATH_KEYS = ("MESH_FILENAME", "MESH_OUT_FILENAME", "DV_FILENAME", "SOLUTION_FILENAME", "SOLUTION_ADJ_FILENAME")
 
 
 class Pipeline:
@@ -35,6 +37,8 @@ class Pipeline:
         self.c = case
         self._mesh = None
         self._stamped = False
+        self.runner = cluster.make_runner(case.cluster, case.name)
+        self._last_log = None
 
     def check_stamp(self):
         """Recusa misturar no cache resultados de configuracoes diferentes (ex.: C_L fixo x alfa fixo)."""
@@ -59,7 +63,8 @@ class Pipeline:
         if self._mesh is None:
             if not os.path.exists(self.c.mesh_ffd):
                 raise SystemExit(f"{self.c.mesh_ffd} nao existe: rode 'setup' primeiro")
-            m = ffd.read_su2(self.c.mesh_ffd, cache=True)   # work/setup/mesh_ffd.su2.surf.npz
+            # cache da superficie numa pasta LOCAL do caso (a malha pode estar na rede: le uma vez so)
+            m = ffd.read_su2(self.c.mesh_ffd, cache=self.c.cache_dir, with_ffd=self.c.param == "su2")
             c = self.c
             if c.param == "python":
                 self.boxes = [Box(b["tag"], b["definition"], b["degree"], b["fix"] or c.dv_fix,
@@ -107,6 +112,9 @@ class Pipeline:
         if c.param == "su2" and not c.ffd_from_mesh:
             ov["FFD_DEFINITION"] = "(" + ", ".join([c.ffd_tag] + [f"{x:g}" for x in c.ffd_definition]) + ")"
             ov["FFD_DEGREE"] = "(" + ", ".join(map(str, c.ffd_degree)) + ")"
+        for k in PATH_KEYS:
+            if k in ov:
+                ov[k] = c.cluster.to_unix(ov[k])
         return ov
 
     def _step(self, stage, d, exe, keys, expect, nproc=None):
@@ -115,7 +123,7 @@ class Pipeline:
         ov = self._cfg(stage, keys)
         cfg = os.path.join(d, stage + ".cfg")
         su2.write_cfg(self.c.cfg_path, ov, cfg)
-        su2.run(exe, cfg, d, nproc or self.c.nproc, expect)
+        self._last_log = self.runner.run(exe, cfg, d, nproc or self.c.nproc, expect, stage)
         return {**self.c.cfg, **ov}
 
     def _converged(self, d, eff):
@@ -124,25 +132,21 @@ class Pipeline:
                                    self.c.residual_other_max)
 
     @staticmethod
-    def _link(src, dst):
-        if os.path.lexists(dst):
-            os.remove(dst)
-        os.symlink(src, dst)
+    def _rel(path, d):
+        """Caminho relativo de d ate path, com '/' (vai no cfg; o SU2 roda em d). Sem symlink: funciona em pasta
+        de rede no Windows e no servidor."""
+        return os.path.relpath(path, d).replace("\\", "/")
 
     def _link_primal(self, primal_dir, d, copy=False):
-        """Solucao do primal como entrada de outra rodada. flow.meta tem nome fixo no SU2 e leva o AoA do C_L fixo
-        e dCD/dCL: sem ele o adjunto usa o AoA do cfg (gradiente errado, README, achado 7).
-        copy=True para um PRIMAL de restart: ele regrava restart e flow.meta com o mesmo nome, e por um link
-        sobrescreveria os arquivos do primal original."""
+        """Chaves para ler a solucao do primal em outra rodada: SOLUTION_FILENAME relativo (o SU2 tira e repoe o
+        .dat, CConfig::GetFilename). flow.meta tem nome fixo no SU2 (CEulerSolver: "flow" + ".meta" na pasta da
+        rodada) e leva o AoA do C_L fixo e dCD/dCL: sem ele o adjunto usa o AoA do cfg (README, achado 7) -> copia.
+        copy: mantido por compatibilidade (a solucao nunca e escrita por cima: RESTART_FILENAME e local a d)."""
         os.makedirs(d, exist_ok=True)
-        def put(a, b):
-            if os.path.lexists(b):
-                os.remove(b)   # nunca escrever atraves de um link antigo
-            (shutil.copy if copy else os.symlink)(a, b)
-        put(os.path.join(primal_dir, self.c.restart_flow), os.path.join(d, self.c.solution_flow))
         meta = os.path.join(primal_dir, "flow.meta")
         if os.path.exists(meta):
-            put(meta, os.path.join(d, "flow.meta"))
+            shutil.copyfile(meta, os.path.join(d, "flow.meta"))
+        return {"SOLUTION_FILENAME": self._rel(os.path.join(primal_dir, self.c.restart_flow), d)}
 
     # ---------------- etapas -------------------------------------------------------------------------------------
     def step1_ffd_box(self):
@@ -150,7 +154,11 @@ class Pipeline:
         d = os.path.dirname(self.c.mesh_ffd)
         os.makedirs(d, exist_ok=True)
         if self.c.param == "python":
-            ffd.strip_ffd(self.c.mesh, self.c.mesh_ffd)   # a caixa nao vai para a malha
+            if not os.path.exists(self.c.mesh):
+                raise SystemExit(f"malha {self.c.mesh} nao encontrada")
+            self._mesh = None
+            self.mesh                 # baseline usada direto; so monta o cache local da superficie
+            return
         elif self.c.ffd_from_mesh:
             shutil.copy(self.c.mesh, self.c.mesh_ffd)
         else:
@@ -169,13 +177,19 @@ class Pipeline:
         P = self.param
         np.savetxt(path, np.c_[P.nodes, P.X0 + P.displacement(dv)], fmt=["%d", "%.15e", "%.15e", "%.15e"])
 
-    def step2_deform(self, d, dv):
+    def step2_deform(self, d, dv, out=None):
+        """Malha deformada em out (padrao: <d>/mesh_def.su2). Modo fila: out = MESH/<caso>/<baseline>_<design>.su2.
+        Sem OUTPUT_FILES em solver_deform.cfg: so a superficie (surface_deformed.csv), nada de volume em .vtu."""
         if self.c.param == "python":
             os.makedirs(d, exist_ok=True)
             self.write_positions(os.path.join(d, "surface_positions.dat"), dv)
-        self._step("deform", d, "SU2_DEF", {"MESH_FILENAME": self.c.mesh_ffd, "MESH_OUT_FILENAME": "mesh_def.su2",
-                                             "DEFORM_CONSOLE_OUTPUT": "YES", **self.dv_cfg(dv)}, ["mesh_def.su2"])
-        su2.check_deform(os.path.join(d, "SU2_DEF.log"))
+        out = out or "mesh_def.su2"
+        keys = {"MESH_FILENAME": self.c.mesh_ffd, "MESH_OUT_FILENAME": out, "DEFORM_CONSOLE_OUTPUT": "YES",
+                **self.dv_cfg(dv)}
+        if "OUTPUT_FILES" not in self.c.stage_cfg["deform"]:
+            keys["OUTPUT_FILES"] = "( SURFACE_CSV )"
+        self._step("deform", d, "SU2_DEF", keys, [out, "surface_deformed.csv"])
+        su2.check_deform(self._last_log)
 
     def step3_primal(self, d, mesh, keys=None):
         eff = self._step("primal", d, "SU2_CFD", {"MATH_PROBLEM": "DIRECT", "MESH_FILENAME": mesh,
@@ -184,16 +198,17 @@ class Pipeline:
         return self._converged(d, eff)
 
     def step4_adjoint(self, d, mesh, primal_dir, suffix, keys=None):
-        self._link_primal(primal_dir, d)
+        sol = self._link_primal(primal_dir, d)
         eff = self._step("adjoint", d, "SU2_CFD_AD", {"MATH_PROBLEM": "DISCRETE_ADJOINT", "MESH_FILENAME": mesh,
-                                                      "RESTART_SOL": "NO", **(keys or {})},
+                                                      "RESTART_SOL": "NO", **sol, **(keys or {})},
                          [self.c.adj_files(suffix)[0]])
         return self._converged(d, eff)
 
     def step5_dot(self, d, mesh, adjoint_dir, suffix, keys=None):
         os.makedirs(d, exist_ok=True)
-        restart, solution = self.c.adj_files(suffix)
-        self._link(os.path.join(adjoint_dir, restart), os.path.join(d, solution))
+        # SOLUTION_ADJ_FILENAME relativo: o SU2 acrescenta o sufixo do objetivo e .dat (restart_adj -> _combo.dat)
+        sol = {"SOLUTION_ADJ_FILENAME": self._rel(os.path.join(adjoint_dir, self.c.restart_adj_base), d)}
+        keys = {**sol, **(keys or {})}
         if self.c.param == "python":
             # dJ/dX por no (inclui o adjunto da deformacao de malha) -> projecao aqui (param.Param.project)
             self._step("dot", d, "SU2_DOT_AD", {"MATH_PROBLEM": "DISCRETE_ADJOINT", "MESH_FILENAME": mesh,
@@ -288,9 +303,9 @@ class Pipeline:
                 if os.path.exists(done) and os.path.exists(os.path.join(dd, c.restart_flow)):
                     r[s] = su2.read_history(done)       # ja rodado (ex.: so o adjunto precisou refazer)
                     continue
-                self._link_primal(os.path.join(d, "direct"), dd, copy=True)
+                sol = self._link_primal(os.path.join(d, "direct"), dd, copy=True)
                 # DISCARD_INFILES: senao o SU2 troca o AOA pelo do flow.meta (CSolver::Read_SU2_Restart_Metadata)
-                r[s] = self.step3_primal(dd, mesh, {"RESTART_SOL": "YES", "FIXED_CL_MODE": "NO",
+                r[s] = self.step3_primal(dd, mesh, {**sol, "RESTART_SOL": "YES", "FIXED_CL_MODE": "NO",
                                                     "DISCARD_INFILES": "YES", "AOA": f"{a0 + s * da:.10f}"})
             dF, dCL = r[1][col] - r[-1][col], r[1]["CL"] - r[-1]["CL"]
             k = dF / dCL
@@ -323,6 +338,14 @@ class Pipeline:
         key = hashlib.sha1(np.round(np.asarray(dv, float), 12).tobytes()).hexdigest()[:10]
         return key, os.path.join(self.c.work, f"dsn_{key}")
 
+    def design_mesh(self, key, d):
+        """Malha deformada do design: modo fila -> ao lado da baseline (MESH/<caso>/<baseline>_<design>.su2);
+        local -> <design>/deform/mesh_def.su2."""
+        if self.c.morph_dir:
+            stem = os.path.splitext(os.path.basename(self.c.mesh))[0]
+            return os.path.join(self.c.morph_dir, f"{stem}_{key}.su2")
+        return os.path.join(d, "deform", "mesh_def.su2")
+
     def evaluate(self, dv, functionals=()):
         """Objetivo (+ gradiente) e os funcionais pedidos no design dv. Cache em work/dsn_<hash>/result.json:
         um design ja avaliado so roda o que falta (ex.: um funcional novo).
@@ -338,7 +361,7 @@ class Pipeline:
         if out is not None and ("failed" in out or all(f in out.get("functionals", {}) for f in functionals)):
             return out
         rms = lambda hh: {k[4:-1]: v for k, v in hh.items() if k.startswith("rms[")}
-        mesh = os.path.join(d, "deform", "mesh_def.su2") if np.any(dv) else self.c.mesh_ffd
+        mesh = self.design_mesh(key, d) if np.any(dv) else self.c.mesh_ffd
         if new and self.c.obj_normalized and np.any(dv) and self.obj_norm() is None:
             self.evaluate(np.zeros_like(dv))     # normalizacao do objetivo vem do baseline
         try:
@@ -346,7 +369,9 @@ class Pipeline:
                 os.makedirs(d, exist_ok=True)
                 np.savetxt(os.path.join(d, "dv.dat"), dv)
                 if np.any(dv):
-                    self.step2_deform(os.path.join(d, "deform"), dv)
+                    self.step2_deform(os.path.join(d, "deform"), dv, mesh if self.c.morph_dir else None)
+                    if self.c.morph_dir:     # vetor de DVs ao lado da malha exportada
+                        np.savetxt(os.path.splitext(mesh)[0] + ".dv", dv)
                 h = self.step3_primal(os.path.join(d, "direct"), mesh)
                 if self.c.obj_normalized and not np.any(dv):
                     self._save_norm(h)
@@ -371,7 +396,7 @@ class Pipeline:
             J0 = self.evaluate(np.zeros_like(dv))["J"]
             out = {"J": J0 * (1 + self.c.fail_penalty), "CD": None, "CL": None, "AoA": None,
                    "grad": None, "failed": str(e)}
-            stage = re.search(r"/(deform|direct\w*|adjoint\w*|dot\w*)/", str(e))
+            stage = re.search(r"[\\/](deform|direct\w*|adjoint\w*|dot\w*)([\\/]|$)", str(e))
             status = "FALHOU:" + (stage.group(1) if stage else "?")
             print(f"design {key} rejeitado ({status}): {e}", flush=True)
             new = True
@@ -389,3 +414,12 @@ class Pipeline:
             if first:
                 f.write("design,J,CD,CL,AoA,dv_max,status,funcionais\n")
             f.write(f"{key},{out['J']:.8f},{out['CD']},{out['CL']},{out['AoA']},{np.abs(dv).max():.3e},{status},{fun}\n")
+        if self.c.morph_dir and np.any(dv):   # indice das malhas exportadas, ao lado delas
+            idx = os.path.join(self.c.morph_dir, os.path.splitext(os.path.basename(self.c.mesh))[0] + "_designs.csv")
+            first = not os.path.exists(idx)
+            mesh = self.design_mesh(key, None)
+            with open(idx, "a") as f:
+                if first:
+                    f.write("design,J,CD,CL,dv_max,status,malha\n")
+                f.write(f"{key},{out['J']:.8f},{out['CD']},{out['CL']},{np.abs(dv).max():.3e},{status},"
+                        f"{os.path.basename(mesh) if os.path.exists(mesh) else ''}\n")

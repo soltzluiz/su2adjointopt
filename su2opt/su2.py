@@ -44,7 +44,7 @@ def write_cfg(base_cfg, overrides, path):
             else:
                 out.append(line)
     out += [f"{k}= {v}\n" for k, v in left.items()]
-    with open(path, "w") as f:
+    with open(path, "w", newline="\n") as f:     # fim de linha Unix (PC Windows gravando para o servidor)
         f.writelines(out)
 
 
